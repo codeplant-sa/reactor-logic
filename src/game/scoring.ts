@@ -16,7 +16,12 @@ export const calculateScore = (state: GameState): ScoreResult => {
 
   const mission = success ? 600 : 0;
   const radiation = Math.round(state.radiationReduced * 4);
-  const time = success ? Math.max(0, state.meltdownTicks) * 8 : 0;
+  const timeRatio = clamp(
+    state.meltdownTicks / Math.max(1, state.meltdownLimit),
+    0,
+    1
+  );
+  const time = success ? Math.round(720 * timeRatio) : 0;
   const actions = success ? Math.round(220 * actionEfficiency) : 0;
   const blocks = success ? Math.round(120 * blockEfficiency) : 0;
   const foamUse = success ? Math.max(0, 90 - foamMistakes * 45) : 0;

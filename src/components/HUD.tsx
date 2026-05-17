@@ -1,15 +1,5 @@
 import React from "react";
-import {
-  Activity,
-  AlertTriangle,
-  Box,
-  CheckCircle2,
-  Droplet,
-  Move,
-  Radiation,
-  Target,
-  Timer
-} from "lucide-react";
+import { Timer } from "lucide-react";
 import { GameState } from "../game/types";
 
 interface HUDProps {
@@ -29,29 +19,39 @@ const StatusPill = ({ state }: { state: GameState }) => {
   return <span className={`status-pill ${state.executionStatus}`}>{label}</span>;
 };
 
-const Stat = ({
-  icon,
-  label,
-  value,
-  warning
-}: {
-  icon: React.ReactNode;
-  label: string;
-  value: React.ReactNode;
-  warning?: boolean;
-}) => (
-  <div className={`hud-stat ${warning ? "warning" : ""}`}>
-    <span className="hud-icon">{icon}</span>
-    <span className="hud-label">{label}</span>
-    <strong>{value}</strong>
-  </div>
-);
+const clamp = (value: number, min: number, max: number): number =>
+  Math.min(max, Math.max(min, value));
+
+const formatTime = (seconds: number): string => {
+  const safeSeconds = Math.max(0, Math.ceil(seconds));
+  const minutes = Math.floor(safeSeconds / 60);
+  const remainingSeconds = safeSeconds % 60;
+  return `${minutes}:${remainingSeconds.toString().padStart(2, "0")}`;
+};
 
 export default function HUD({ state, controls, bottomLeading }: HUDProps) {
-  const sealed = state.hotspots.filter((hotspot) => hotspot.sealed).length;
   const missionTitle = state.maze.trainingGuide
     ? `Training L${state.level}: ${state.maze.trainingGuide.focus}`
     : "Reactor Logic: Foam Run";
+  const meltdownLimit = Math.max(1, state.meltdownLimit);
+  const dangerRatio = clamp(
+    1 - state.meltdownTicks / meltdownLimit,
+    0,
+    1
+  );
+  const gaugeRatio = 0.5 + dangerRatio * 0.5;
+  const dangerPercent = Math.round(gaugeRatio * 100);
+  const dangerBand =
+    gaugeRatio >= 0.82
+      ? "red"
+      : gaugeRatio >= 0.62
+        ? "orange"
+        : gaugeRatio >= 0.36
+          ? "blue"
+          : "green";
+  const gaugeStyle = {
+    "--danger-progress": `${dangerPercent}%`
+  } as React.CSSProperties;
 
   return (
     <>
@@ -62,40 +62,25 @@ export default function HUD({ state, controls, bottomLeading }: HUDProps) {
         </div>
         {controls ? <div className="header-controls">{controls}</div> : null}
       </header>
-      <div className="bottom-hud" aria-label="Mission values">
+      <div className="bottom-hud" aria-label="Reactor timer">
         <div className="hud-grid">
           {bottomLeading}
-          <Stat
-            icon={<Timer size={16} />}
-            label="Meltdown"
-            value={state.meltdownTicks}
-            warning={state.meltdownTicks <= 8}
-          />
-          <Stat
-            icon={<Radiation size={16} />}
-            label="Radiation"
-            value={Math.round(state.plantRadiation)}
-            warning={state.plantRadiation > state.maze.baseRadiation + 35}
-          />
-          <Stat
-            icon={<Activity size={16} />}
-            label="Reduced"
-            value={Math.round(state.radiationReduced)}
-          />
-          <Stat icon={<Droplet size={16} />} label="Foam" value={state.foamCharges} />
-          <Stat icon={<Move size={16} />} label="Actions" value={state.actionsUsed} />
-          <Stat icon={<Box size={16} />} label="Blocks" value={state.blocksUsed} />
-          <Stat
-            icon={<AlertTriangle size={16} />}
-            label="Bumper"
-            value={state.lastMoveHitWall ? "blocked" : "clear"}
-            warning={state.lastMoveHitWall}
-          />
-          <Stat
-            icon={sealed === state.hotspots.length ? <CheckCircle2 size={16} /> : <Target size={16} />}
-            label="Hotspots"
-            value={`${sealed}/${state.hotspots.length}`}
-          />
+          <section
+            className={`reactor-gauge ${dangerBand}`}
+            style={gaugeStyle}
+            aria-label={`Explosion timer ${formatTime(state.meltdownTicks)} remaining`}
+          >
+            <div className="reactor-gauge-header">
+              <span>
+                <Timer size={15} />
+                Reactor gauge
+              </span>
+              <strong>{formatTime(state.meltdownTicks)}</strong>
+            </div>
+            <div className="reactor-gauge-track" aria-hidden>
+              <i />
+            </div>
+          </section>
         </div>
       </div>
     </>

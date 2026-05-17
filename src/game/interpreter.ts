@@ -17,6 +17,7 @@ import {
 } from "./types";
 
 const MAX_INSTRUCTIONS = 25000;
+const FOAM_TIME_RECOVERY_SECONDS = 90;
 
 const cloneFrame = (frame: ExecutionFrame): ExecutionFrame => ({ ...frame });
 
@@ -142,20 +143,11 @@ export const evaluateCondition = (state: GameState, block: ProgramBlock): boolea
   }
 };
 
-const spendPrimitiveAction = (state: GameState, cost: number): GameState => {
-  const next = {
-    ...state,
-    meltdownTicks: state.meltdownTicks - cost,
-    plantRadiation: Math.max(0, state.plantRadiation + 1),
-    actionsUsed: state.actionsUsed + 1
-  };
-
-  if (next.meltdownTicks <= 0) {
-    return fail(next, "Meltdown timer reached zero.");
-  }
-
-  return next;
-};
+const spendPrimitiveAction = (state: GameState): GameState => ({
+  ...state,
+  plantRadiation: Math.max(0, state.plantRadiation + 1),
+  actionsUsed: state.actionsUsed + 1
+});
 
 const afterPositionChange = (state: GameState): GameState => {
   if (state.executionStatus === "failed") {
@@ -176,10 +168,7 @@ const afterPositionChange = (state: GameState): GameState => {
 const executePrimitive = (state: GameState, block: ProgramBlock): GameState => {
   switch (block.type) {
     case "moveForward": {
-      let next = spendPrimitiveAction(state, state.robot.moveCost);
-      if (next.executionStatus === "failed") {
-        return next;
-      }
+      let next = spendPrimitiveAction(state);
 
       const target = getNextPosition(next.position, next.facing);
       if (isWall(next.maze, target)) {
@@ -217,10 +206,7 @@ const executePrimitive = (state: GameState, block: ProgramBlock): GameState => {
       return afterPositionChange(next);
     }
     case "turnLeft": {
-      let next = spendPrimitiveAction(state, state.robot.turnCost);
-      if (next.executionStatus === "failed") {
-        return next;
-      }
+      let next = spendPrimitiveAction(state);
       next = log(
         {
           ...next,
@@ -231,10 +217,7 @@ const executePrimitive = (state: GameState, block: ProgramBlock): GameState => {
       return next;
     }
     case "turnRight": {
-      let next = spendPrimitiveAction(state, state.robot.turnCost);
-      if (next.executionStatus === "failed") {
-        return next;
-      }
+      let next = spendPrimitiveAction(state);
       next = log(
         {
           ...next,
@@ -249,10 +232,7 @@ const executePrimitive = (state: GameState, block: ProgramBlock): GameState => {
         return fail(state, "No foam remaining.");
       }
 
-      let next = spendPrimitiveAction(state, state.robot.deployCost);
-      if (next.executionStatus === "failed") {
-        return next;
-      }
+      let next = spendPrimitiveAction(state);
 
       const hotspotIndex = next.hotspots.findIndex(
         (hotspot) => !hotspot.sealed && samePosition(hotspot.position, next.position)
@@ -275,10 +255,14 @@ const executePrimitive = (state: GameState, block: ProgramBlock): GameState => {
           {
             ...next,
             hotspots: updatedHotspots,
+            meltdownTicks: Math.min(
+              next.meltdownLimit,
+              next.meltdownTicks + FOAM_TIME_RECOVERY_SECONDS
+            ),
             plantRadiation: Math.max(0, next.plantRadiation - reduction),
             radiationReduced: next.radiationReduced + reduction
           },
-          `${next.robot.callSign} sealed ${hotspot.id} with stabilizing foam.`
+          `${next.robot.callSign} sealed ${hotspot.id}. Reactor pressure eased.`
         );
 
         if (

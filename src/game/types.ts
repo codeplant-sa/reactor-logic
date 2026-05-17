@@ -115,6 +115,7 @@ export interface GameState {
   hotspots: Hotspot[];
   foamCharges: number;
   meltdownTicks: number;
+  meltdownLimit: number;
   plantRadiation: number;
   radiationReduced: number;
   actionsUsed: number;

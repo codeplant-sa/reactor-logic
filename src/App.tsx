@@ -60,7 +60,6 @@ import {
 } from "./game/historicalFacts";
 import { preloadGameAssets, PreloadProgress } from "./game/preloadAssets";
 import { planShortestPath } from "./game/routePlanner";
-import { planMissionRoute, routeCostsForRobot } from "./game/mazeSolver";
 import {
   buildTrainingProgram,
   generateMaze,
@@ -83,6 +82,8 @@ const TRAINING_LEVEL_COUNT = 3;
 const FIRST_GENERATED_LEVEL = TRAINING_LEVEL_COUNT + 1;
 const VICTORY_SUMMARY_DELAY_MS = 1800;
 const LEVEL_TRANSITION_DELAY_MS = 1450;
+const MISSION_DURATION_SECONDS = 15 * 60;
+const RUN_STEP_INTERVAL_MS = 100;
 const TRAINING_COMPLETE_STORAGE_KEY = "reactor-logic.training-complete";
 const TRAINING_DISABLED_STORAGE_KEY = "reactor-logic.training-disabled";
 const HISTORICAL_ARCHIVE_STORAGE_KEY = "reactor-logic.historical-archive";
@@ -367,6 +368,25 @@ const chooseStartFacing = (maze: GameState["maze"]): Direction =>
     (direction) => !isWall(maze, getNextPosition(maze.start, direction))
   ) ?? "east";
 
+const failFromExplosionTimer = (state: GameState): GameState => ({
+  ...state,
+  meltdownTicks: 0,
+  executionStatus: "failed",
+  failureReason: "Reactor gauge reached explosion threshold.",
+  activeBlockId: undefined,
+  missionLog: [
+    "Explosion threshold reached. Mission failed.",
+    ...state.missionLog
+  ].slice(0, 12)
+});
+
+const formatMissionTime = (seconds: number): string => {
+  const safeSeconds = Math.max(0, Math.ceil(seconds));
+  const minutes = Math.floor(safeSeconds / 60);
+  const remainingSeconds = safeSeconds % 60;
+  return `${minutes}:${remainingSeconds.toString().padStart(2, "0")}`;
+};
+
 const createGameState = (
   robot: RobotConfig,
   level: number,
@@ -377,28 +397,8 @@ const createGameState = (
   const startFacing = chooseStartFacing(maze);
   const hotspots = maze.hotspots.map((hotspot) => ({ ...hotspot, sealed: false }));
   const foamCharges = maze.initialFoam + robot.extraFoamCharges;
-  const baseMeltdownTicks = maze.meltdownTicks + robot.extraMeltdownTicks;
-  const route = planMissionRoute({
-    maze,
-    position: maze.start,
-    facing: startFacing,
-    hotspots,
-    foamCharges,
-    costs: routeCostsForRobot(robot)
-  });
-  const routeSafetyMargin =
-    route.available && Number.isFinite(route.cost)
-      ? Math.max(8, Math.ceil(route.cost * 0.12))
-      : 0;
-  const openCellCount = maze.cells.flat().filter((cell) => !cell.wall).length;
-  const bumperSweepBudget =
-    maze.predefined
-      ? 0
-      : Math.ceil(openCellCount * Math.max(2, robot.moveCost + robot.turnCost) * 7.5);
-  const meltdownTicks =
-    route.available && Number.isFinite(route.cost)
-      ? Math.max(baseMeltdownTicks, route.cost + routeSafetyMargin, bumperSweepBudget)
-      : Math.max(baseMeltdownTicks, bumperSweepBudget);
+  const meltdownLimit = MISSION_DURATION_SECONDS;
+  const meltdownTicks = meltdownLimit;
   const plantRadiation =
     maze.baseRadiation +
     hotspots.reduce((total, hotspot) => total + hotspot.radiationValue, 0);
@@ -422,6 +422,7 @@ const createGameState = (
     hotspots,
     foamCharges,
     meltdownTicks,
+    meltdownLimit,
     plantRadiation,
     radiationReduced: 0,
     actionsUsed: 0,
@@ -474,8 +475,8 @@ function ScorePanel({ state }: { state: GameState }) {
           <dd>{score.blocksUsed}</dd>
         </div>
         <div>
-          <dt>Meltdown ticks left</dt>
-          <dd>{score.meltdownTicksRemaining}</dd>
+          <dt>Time left</dt>
+          <dd>{formatMissionTime(score.meltdownTicksRemaining)}</dd>
         </div>
       </dl>
     </section>
@@ -607,6 +608,7 @@ const buildCopilotSnapshot = (state: GameState): CopilotSnapshot => ({
     facing: state.facing,
     foamCharges: state.foamCharges,
     meltdownTicks: state.meltdownTicks,
+    meltdownLimit: state.meltdownLimit,
     lastMoveHitWall: state.lastMoveHitWall
   },
   mission: {
@@ -723,8 +725,8 @@ function MissionSummaryModal({
             <dd>{score.blocksUsed}</dd>
           </div>
           <div>
-            <dt>Meltdown ticks left</dt>
-            <dd>{score.meltdownTicksRemaining}</dd>
+            <dt>Time left</dt>
+            <dd>{formatMissionTime(score.meltdownTicksRemaining)}</dd>
           </div>
         </dl>
         <div className="summary-actions">
@@ -1075,9 +1077,46 @@ export default function App() {
       return undefined;
     }
 
-    const timer = window.setInterval(() => executeStep("running"), 420);
+    const timer = window.setInterval(
+      () => executeStep("running"),
+      RUN_STEP_INTERVAL_MS
+    );
     return () => window.clearInterval(timer);
   }, [executeStep, game?.executionStatus]);
+
+  useEffect(() => {
+    if (
+      !game ||
+      game.executionStatus === "failed" ||
+      game.executionStatus === "success"
+    ) {
+      return undefined;
+    }
+
+    const timer = window.setInterval(() => {
+      setGame((previous) => {
+        if (
+          !previous ||
+          previous.executionStatus === "failed" ||
+          previous.executionStatus === "success"
+        ) {
+          return previous;
+        }
+
+        const meltdownTicks = Math.max(0, previous.meltdownTicks - 1);
+        if (meltdownTicks <= 0) {
+          return failFromExplosionTimer(previous);
+        }
+
+        return {
+          ...previous,
+          meltdownTicks
+        };
+      });
+    }, 1000);
+
+    return () => window.clearInterval(timer);
+  }, [game?.executionStatus, game?.level, game?.seed]);
 
   useEffect(() => {
     if (!game) {
