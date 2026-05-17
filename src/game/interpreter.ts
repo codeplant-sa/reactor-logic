@@ -16,7 +16,7 @@ import {
   ProgramBlock
 } from "./types";
 
-const MAX_INSTRUCTIONS = 650;
+const MAX_INSTRUCTIONS = 25000;
 
 const cloneFrame = (frame: ExecutionFrame): ExecutionFrame => ({ ...frame });
 
@@ -111,6 +111,8 @@ export const evaluateCondition = (state: GameState, block: ProgramBlock): boolea
   switch (condition) {
     case "wall_ahead":
       return isWall(state.maze, nextPosition);
+    case "bumped_wall":
+      return state.lastMoveHitWall;
     case "on_hotspot":
       return state.hotspots.some(
         (hotspot) => !hotspot.sealed && samePosition(hotspot.position, state.position)
@@ -121,6 +123,8 @@ export const evaluateCondition = (state: GameState, block: ProgramBlock): boolea
       );
     case "at_extraction":
       return samePosition(state.position, state.maze.extraction);
+    case "not_at_extraction":
+      return !samePosition(state.position, state.maze.extraction);
     case "foam_remaining_gt_0":
       return state.foamCharges > 0;
     case "hotspots_left_gt_0":
@@ -179,23 +183,32 @@ const executePrimitive = (state: GameState, block: ProgramBlock): GameState => {
 
       const target = getNextPosition(next.position, next.facing);
       if (isWall(next.maze, target)) {
-        next = log(
+        return log(
           {
             ...next,
-            wallHits: next.wallHits + 1
+            lastMoveHitWall: true
           },
-          `Wall ahead. ${next.robot.callSign} bumped the wall.`
+          `Bumper contact. ${next.robot.callSign} stayed in place.`
         );
+      }
 
-        if (next.wallHits >= next.wallHitLimit) {
-          return fail(next, `${next.robot.callSign} exceeded the wall collision limit.`);
-        }
-        return next;
+      if (
+        samePosition(target, next.maze.extraction) &&
+        hotspotCountLeft(next) > 0
+      ) {
+        return log(
+          {
+            ...next,
+            lastMoveHitWall: true
+          },
+          `Extraction gate locked. ${hotspotCountLeft(next)} hotspots remain.`
+        );
       }
 
       next = log(
         {
           ...next,
+          lastMoveHitWall: false,
           position: target,
           pathTrace: [...next.pathTrace, target]
         },

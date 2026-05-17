@@ -1534,6 +1534,16 @@ textarea {
   backdrop-filter: blur(9px);
 }
 
+.transmission-briefing {
+  display: grid;
+  gap: 12px;
+}
+
+.transmission-briefing .panel-heading > span,
+.transmission-briefing .panel-heading small {
+  white-space: nowrap;
+}
+
 .briefing p {
   margin: 0 0 10px;
   color: var(--muted);
@@ -1567,6 +1577,88 @@ textarea {
   border-color: rgba(159, 176, 194, 0.72);
 }
 
+.reactor-message {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 12px;
+  align-items: stretch;
+  margin: 14px 0 0;
+  border: 1px solid rgba(248, 212, 72, 0.34);
+  border-radius: 8px;
+  background: rgba(17, 24, 32, 0.58);
+  overflow: hidden;
+}
+
+.reactor-message-copy {
+  display: grid;
+  align-content: center;
+  gap: 6px;
+  padding: 12px;
+}
+
+.reactor-message-copy span {
+  color: var(--yellow);
+  font-size: 0.76rem;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.reactor-message-copy p {
+  margin: 0;
+  color: var(--text);
+  font-size: 0.88rem;
+}
+
+.reactor-message-video {
+  position: relative;
+  min-height: 150px;
+  aspect-ratio: 16 / 9;
+  background: #050b10;
+  overflow: hidden;
+}
+
+.reactor-message-video video,
+.reactor-message-play {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.reactor-message-video video {
+  object-fit: cover;
+}
+
+.reactor-message-play {
+  min-height: 0;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  background: rgba(5, 11, 16, 0.22);
+  color: #ffffff;
+  overflow: hidden;
+}
+
+.reactor-message-play span {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  margin: auto;
+  width: 54px;
+  height: 54px;
+  border: 1px solid rgba(237, 242, 247, 0.72);
+  border-radius: 999px;
+  background: rgba(17, 24, 32, 0.72);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.34);
+}
+
+.reactor-message-play:hover,
+.reactor-message-play:focus-visible {
+  background: rgba(5, 11, 16, 0.08);
+}
+
 .training-skip-setting {
   display: flex;
   align-items: center;
@@ -1594,16 +1686,37 @@ textarea {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px;
+  overflow: visible;
+}
+
+.robot-brief-cell {
+  grid-column: 1 / -1;
+  border: 1px solid rgba(81, 97, 113, 0.72);
+  border-radius: 8px;
+  background: rgba(17, 24, 32, 0.46);
+  padding: 12px;
+}
+
+.robot-brief-cell p {
+  margin: 0 0 8px;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.robot-brief-cell p:last-child {
+  margin-bottom: 0;
 }
 
 .robot-card {
+  position: relative;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 9px;
+  min-height: 158px;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: rgba(32, 45, 57, 0.24);
-  padding: 12px;
+  padding: 10px;
   transition:
     background 160ms ease,
     border-color 160ms ease,
@@ -1612,6 +1725,7 @@ textarea {
 
 .robot-card:hover,
 .robot-card:focus-within {
+  z-index: 6;
   background: rgba(32, 45, 57, 0.78);
   border-color: rgba(79, 209, 197, 0.58);
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.24);
@@ -1642,13 +1756,37 @@ textarea {
 .robot-stats dd {
   margin: 0;
   color: var(--muted);
-  font-size: 0.82rem;
+  font-size: 0.78rem;
 }
 
 .robot-stats {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  right: 0;
+  z-index: 10;
   display: grid;
   gap: 8px;
   margin: 0;
+  border: 1px solid rgba(79, 209, 197, 0.5);
+  border-radius: 8px;
+  background: rgba(17, 24, 32, 0.96);
+  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.34);
+  padding: 10px;
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(-6px);
+  transition:
+    opacity 140ms ease,
+    transform 140ms ease,
+    visibility 140ms ease;
+}
+
+.robot-card:hover .robot-stats,
+.robot-card:focus-within .robot-stats {
+  opacity: 1;
+  visibility: visible;
+  transform: translateY(0);
 }
 
 .robot-stats div {
@@ -3035,6 +3173,10 @@ textarea {
   }
 
   .robot-card-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .reactor-message {
     grid-template-columns: 1fr;
   }
 

@@ -51,7 +51,7 @@ export default function CodePreview({ program }: CodePreviewProps) {
           <li>radiation_level</li>
           <li>hotspots_left</li>
           <li>actions_used</li>
-          <li>wall_hits</li>
+          <li>bumped_wall</li>
           {CONDITION_OPTIONS.map((option) => (
             <li key={option.type}>{option.label}</li>
           ))}

@@ -1,5 +1,12 @@
 import { createBlock } from "./blocks";
-import { ConditionType, Direction, Maze, Position, ProgramBlock } from "./types";
+import {
+  ConditionType,
+  Direction,
+  Maze,
+  Position,
+  ProgramBlock,
+  RobotConfig
+} from "./types";
 
 type DistanceMap = Map<string, number>;
 
@@ -195,16 +202,15 @@ const getMazeProfile = (difficulty: number): MazeProfile => {
   }
 
   const side = oddSide(Math.min(31, 15 + (difficulty - 3) * 2));
-  const openScale = Math.min(1, (difficulty - 3) / 7);
 
   return {
     side,
-    loopChance: 0.24 + openScale * 0.22,
-    clearingCount: Math.min(10, 4 + Math.floor((difficulty - 3) / 2)),
-    clearingMinSize: 3,
-    clearingMaxSize: Math.min(9, 5 + Math.floor(difficulty / 3)),
-    randomOpenChance: 0.22 + openScale * 0.18,
-    aisleCount: Math.min(5, 1 + Math.floor((difficulty - 3) / 2))
+    loopChance: 0,
+    clearingCount: 0,
+    clearingMinSize: 0,
+    clearingMaxSize: 0,
+    randomOpenChance: 0,
+    aisleCount: 0
   };
 };
 
@@ -729,26 +735,6 @@ export const generateMaze = (level: number, requestedSeed?: string): Maze => {
   };
 };
 
-const addTurnsToward = (
-  commands: ProgramBlock[],
-  current: Direction,
-  target: Direction
-): Direction => {
-  let facing = current;
-  const rightSteps =
-    (directionOrder.indexOf(target) - directionOrder.indexOf(facing) + 4) % 4;
-  if (rightSteps === 3) {
-    commands.push(createBlock("turnLeft"));
-    facing = turnLeft(facing);
-  } else {
-    for (let index = 0; index < rightSteps; index += 1) {
-      commands.push(createBlock("turnRight"));
-      facing = turnRight(facing);
-    }
-  }
-  return facing;
-};
-
 const configuredBlock = (
   type: string,
   params: ProgramBlock["params"] = {},
@@ -835,45 +821,44 @@ const trainingProgramBuilders: Record<number, () => ProgramBlock[]> = {
 };
 
 export const buildPracticeProgram = (
-  maze: Maze,
-  initialFacing: Direction = "east"
+  _maze: Maze,
+  _initialFacing: Direction = "east"
 ): ProgramBlock[] => {
-  const commands: ProgramBlock[] = [];
-  let current = maze.start;
-  let facing = initialFacing;
-  const remaining = [...maze.hotspots];
+  const sealIfPresent = "seal_if_present";
+  const bumperSweepStep = "bumper_sweep_step";
 
-  while (remaining.length > 0) {
-    remaining.sort((a, b) => {
-      const aPath = findPath(maze, current, a.position);
-      const bPath = findPath(maze, current, b.position);
-      return aPath.length - bPath.length;
-    });
-    const nextHotspot = remaining.shift()!;
-    const path = findPath(maze, current, nextHotspot.position);
-
-    for (let index = 1; index < path.length; index += 1) {
-      const desired = directionBetween(path[index - 1], path[index]);
-      facing = addTurnsToward(commands, facing, desired);
-      commands.push(createBlock("moveForward"));
-    }
-    commands.push(createBlock("deployFoam"));
-    current = nextHotspot.position;
-  }
-
-  const extractionPath = findPath(maze, current, maze.extraction);
-  for (let index = 1; index < extractionPath.length; index += 1) {
-    const desired = directionBetween(extractionPath[index - 1], extractionPath[index]);
-    facing = addTurnsToward(commands, facing, desired);
-    commands.push(createBlock("moveForward"));
-  }
-
-  return commands;
+  return [
+    defineProcedureBlock(sealIfPresent, [
+      ifBlock("on_hotspot", [createBlock("deployFoam")])
+    ]),
+    defineProcedureBlock(bumperSweepStep, [
+      callProcedureBlock(sealIfPresent),
+      turnLeftBlock(),
+      move(),
+      ifBlock("bumped_wall", [
+        turnRightBlock(),
+        move(),
+        ifBlock("bumped_wall", [
+          turnRightBlock(),
+          move(),
+          ifBlock("bumped_wall", [
+            turnRightBlock(),
+            move()
+          ])
+        ])
+      ]),
+      callProcedureBlock(sealIfPresent)
+    ]),
+    whileBlock("hotspots_left_gt_0", [callProcedureBlock(bumperSweepStep)]),
+    callProcedureBlock(sealIfPresent),
+    whileBlock("not_at_extraction", [callProcedureBlock(bumperSweepStep)])
+  ];
 };
 
 export const buildTrainingProgram = (
   maze: Maze,
-  initialFacing: Direction = "east"
+  initialFacing: Direction = "east",
+  _robot?: RobotConfig
 ): ProgramBlock[] => {
   const builder = trainingProgramBuilders[maze.difficulty];
   return builder ? builder() : buildPracticeProgram(maze, initialFacing);

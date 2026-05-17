@@ -19,9 +19,11 @@ export type ChildSlot = "body" | "elseBody" | "procedureBody";
 
 export type ConditionType =
   | "wall_ahead"
+  | "bumped_wall"
   | "on_hotspot"
   | "hotspot_ahead"
   | "at_extraction"
+  | "not_at_extraction"
   | "foam_remaining_gt_0"
   | "hotspots_left_gt_0"
   | "radiation_level_gt"
@@ -93,7 +95,6 @@ export interface RobotConfig {
   extraMeltdownTicks: number;
   extraFoamCharges: number;
   foamEffectMultiplier: number;
-  wallHitLimit: number;
   sensorHints?: boolean;
   scoreMultiplier: number;
 }
@@ -118,8 +119,7 @@ export interface GameState {
   radiationReduced: number;
   actionsUsed: number;
   blocksUsed: number;
-  wallHits: number;
-  wallHitLimit: number;
+  lastMoveHitWall: boolean;
   pathTrace: Position[];
   missionLog: string[];
   executionStatus: ExecutionStatus;
@@ -188,7 +188,6 @@ export interface ScoreResult {
   parActions: number;
   blocksUsed: number;
   meltdownTicksRemaining: number;
-  wallHits: number;
   foamRemaining: number;
   breakdown: {
     mission: number;
@@ -196,7 +195,6 @@ export interface ScoreResult {
     time: number;
     actions: number;
     blocks: number;
-    wallHits: number;
     foamUse: number;
     robotMultiplier: number;
   };

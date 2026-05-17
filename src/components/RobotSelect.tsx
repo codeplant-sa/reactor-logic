@@ -15,6 +15,25 @@ export default function RobotSelect({ onSelect }: RobotSelectProps) {
         <small>Each changes the mission budget</small>
       </div>
       <div className="robot-card-grid">
+        <article className="robot-brief-cell">
+          <div className="panel-heading">
+            <span>Kuroshio Coastal Research Reactor</span>
+            <small>Emergency containment mode</small>
+          </div>
+          <p>
+            This simulation is inspired by the reactor emergency at Fukushima,
+            where radiation and structural damage made direct human access
+            impossible. Remote robots must navigate service corridors, locate
+            radioactive leaks, stabilize damaged systems, and prevent the crisis
+            from spreading.
+          </p>
+          <p>
+            You are not a trained nuclear operator. You are a gamer selected for
+            the mission because your exceptional control skills, pattern reading,
+            and split-second routing decisions give the robot its best chance of
+            reaching the shutdown points.
+          </p>
+        </article>
         {ROBOTS.map((robot) => (
           <article key={robot.id} className="robot-card">
             <div className="robot-card-header">

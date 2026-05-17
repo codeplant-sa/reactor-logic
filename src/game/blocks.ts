@@ -20,6 +20,12 @@ export const CONDITION_OPTIONS: Array<{
     help: "True when the next grid cell is blocked."
   },
   {
+    type: "bumped_wall",
+    label: "bumped wall",
+    help:
+      "True when the previous move command was blocked by a wall or locked extraction gate."
+  },
+  {
     type: "on_hotspot",
     label: "on hotspot",
     help: "True when the robot is standing on an unsealed hotspot."
@@ -33,6 +39,11 @@ export const CONDITION_OPTIONS: Array<{
     type: "at_extraction",
     label: "at extraction",
     help: "True when the robot is on the extraction platform."
+  },
+  {
+    type: "not_at_extraction",
+    label: "not at extraction",
+    help: "True until the robot reaches the extraction platform."
   },
   {
     type: "foam_remaining_gt_0",
@@ -100,12 +111,16 @@ export const conditionToPseudo = (block: ProgramBlock): string => {
   switch (condition) {
     case "wall_ahead":
       return "wall_ahead()";
+    case "bumped_wall":
+      return "bumped_wall()";
     case "on_hotspot":
       return "on_hotspot()";
     case "hotspot_ahead":
       return "hotspot_ahead()";
     case "at_extraction":
       return "at_extraction()";
+    case "not_at_extraction":
+      return "not at_extraction()";
     case "foam_remaining_gt_0":
       return "foam_remaining > 0";
     case "hotspots_left_gt_0":

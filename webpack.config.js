@@ -1,5 +1,23 @@
 const path = require("path");
+const fs = require("fs");
 const HtmlWebpackPlugin = require("html-webpack-plugin");
+
+class CopyIntroMediaPlugin {
+  apply(compiler) {
+    compiler.hooks.afterEmit.tap("CopyIntroMediaPlugin", () => {
+      const assets = ["intro-sm.m4v", "intro-poster.jpg"];
+
+      assets.forEach((asset) => {
+        const source = path.resolve(__dirname, "public", asset);
+        const target = path.resolve(__dirname, "dist", asset);
+
+        if (fs.existsSync(source)) {
+          fs.copyFileSync(source, target);
+        }
+      });
+    });
+  }
+}
 
 module.exports = {
   entry: "./src/index.tsx",
@@ -30,7 +48,7 @@ module.exports = {
         }
       },
       {
-        test: /\.(mp3|ogg|wav)$/i,
+        test: /\.(mp3|ogg|wav|m4v|mp4)$/i,
         type: "asset/resource",
         generator: {
           filename: "assets/[name].[contenthash][ext]"
@@ -41,7 +59,8 @@ module.exports = {
   plugins: [
     new HtmlWebpackPlugin({
       template: "./public/index.html"
-    })
+    }),
+    new CopyIntroMediaPlugin()
   ],
   devServer: {
     static: {

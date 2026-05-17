@@ -19,10 +19,9 @@ export const calculateScore = (state: GameState): ScoreResult => {
   const time = success ? Math.max(0, state.meltdownTicks) * 8 : 0;
   const actions = success ? Math.round(220 * actionEfficiency) : 0;
   const blocks = success ? Math.round(120 * blockEfficiency) : 0;
-  const wallHits = success ? Math.max(0, 120 - state.wallHits * 38) : 0;
   const foamUse = success ? Math.max(0, 90 - foamMistakes * 45) : 0;
 
-  const subtotal = mission + radiation + time + actions + blocks + wallHits + foamUse;
+  const subtotal = mission + radiation + time + actions + blocks + foamUse;
   const totalScore = Math.round(subtotal * state.robot.scoreMultiplier);
   const stars = success
     ? clamp(
@@ -30,8 +29,7 @@ export const calculateScore = (state: GameState): ScoreResult => {
           Math.floor(
             actionEfficiency * 1.5 +
               blockEfficiency +
-              (state.meltdownTicks > 0 ? 1 : 0) +
-              (state.wallHits === 0 ? 1 : 0)
+              (state.meltdownTicks > 0 ? 1 : 0)
           ),
         1,
         5
@@ -47,7 +45,6 @@ export const calculateScore = (state: GameState): ScoreResult => {
     parActions: state.maze.parActions,
     blocksUsed: state.blocksUsed,
     meltdownTicksRemaining: state.meltdownTicks,
-    wallHits: state.wallHits,
     foamRemaining: state.foamCharges,
     breakdown: {
       mission,
@@ -55,7 +52,6 @@ export const calculateScore = (state: GameState): ScoreResult => {
       time,
       actions,
       blocks,
-      wallHits,
       foamUse,
       robotMultiplier: state.robot.scoreMultiplier
     }

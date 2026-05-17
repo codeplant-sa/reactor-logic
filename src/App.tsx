@@ -60,6 +60,7 @@ import {
 } from "./game/historicalFacts";
 import { preloadGameAssets, PreloadProgress } from "./game/preloadAssets";
 import { planShortestPath } from "./game/routePlanner";
+import { planMissionRoute, routeCostsForRobot } from "./game/mazeSolver";
 import {
   buildTrainingProgram,
   generateMaze,
@@ -375,6 +376,29 @@ const createGameState = (
   const maze = generateMaze(level, seed);
   const startFacing = chooseStartFacing(maze);
   const hotspots = maze.hotspots.map((hotspot) => ({ ...hotspot, sealed: false }));
+  const foamCharges = maze.initialFoam + robot.extraFoamCharges;
+  const baseMeltdownTicks = maze.meltdownTicks + robot.extraMeltdownTicks;
+  const route = planMissionRoute({
+    maze,
+    position: maze.start,
+    facing: startFacing,
+    hotspots,
+    foamCharges,
+    costs: routeCostsForRobot(robot)
+  });
+  const routeSafetyMargin =
+    route.available && Number.isFinite(route.cost)
+      ? Math.max(8, Math.ceil(route.cost * 0.12))
+      : 0;
+  const openCellCount = maze.cells.flat().filter((cell) => !cell.wall).length;
+  const bumperSweepBudget =
+    maze.predefined
+      ? 0
+      : Math.ceil(openCellCount * Math.max(2, robot.moveCost + robot.turnCost) * 7.5);
+  const meltdownTicks =
+    route.available && Number.isFinite(route.cost)
+      ? Math.max(baseMeltdownTicks, route.cost + routeSafetyMargin, bumperSweepBudget)
+      : Math.max(baseMeltdownTicks, bumperSweepBudget);
   const plantRadiation =
     maze.baseRadiation +
     hotspots.reduce((total, hotspot) => total + hotspot.radiationValue, 0);
@@ -396,14 +420,13 @@ const createGameState = (
     program,
     variables: { counter: 0 },
     hotspots,
-    foamCharges: maze.initialFoam + robot.extraFoamCharges,
-    meltdownTicks: maze.meltdownTicks + robot.extraMeltdownTicks,
+    foamCharges,
+    meltdownTicks,
     plantRadiation,
     radiationReduced: 0,
     actionsUsed: 0,
     blocksUsed: countBlocks(program),
-    wallHits: 0,
-    wallHitLimit: Math.max(1, robot.wallHitLimit - Math.floor((level - 1) / 5)),
+    lastMoveHitWall: false,
     pathTrace: [maze.start],
     missionLog,
     executionStatus: "idle"
@@ -454,10 +477,6 @@ function ScorePanel({ state }: { state: GameState }) {
           <dt>Meltdown ticks left</dt>
           <dd>{score.meltdownTicksRemaining}</dd>
         </div>
-        <div>
-          <dt>Wall hits</dt>
-          <dd>{score.wallHits}</dd>
-        </div>
       </dl>
     </section>
   );
@@ -486,6 +505,10 @@ function SensorPanel({ state }: { state: GameState }) {
         <div>
           <dt>wall_ahead()</dt>
           <dd>{isWall(state.maze, next) ? "true" : "false"}</dd>
+        </div>
+        <div>
+          <dt>bumped_wall()</dt>
+          <dd>{state.lastMoveHitWall ? "true" : "false"}</dd>
         </div>
         <div>
           <dt>on_hotspot()</dt>
@@ -584,8 +607,7 @@ const buildCopilotSnapshot = (state: GameState): CopilotSnapshot => ({
     facing: state.facing,
     foamCharges: state.foamCharges,
     meltdownTicks: state.meltdownTicks,
-    wallHits: state.wallHits,
-    wallHitLimit: state.wallHitLimit
+    lastMoveHitWall: state.lastMoveHitWall
   },
   mission: {
     start: state.maze.start,
@@ -703,10 +725,6 @@ function MissionSummaryModal({
           <div>
             <dt>Meltdown ticks left</dt>
             <dd>{score.meltdownTicksRemaining}</dd>
-          </div>
-          <div>
-            <dt>Wall hits</dt>
-            <dd>{score.wallHits}</dd>
           </div>
         </dl>
         <div className="summary-actions">
@@ -1319,11 +1337,15 @@ export default function App() {
 
   const loadTrainingProgram = () => {
     if (!game) return;
-    const program = buildTrainingProgram(game.maze, chooseStartFacing(game.maze));
+    const program = buildTrainingProgram(
+      game.maze,
+      chooseStartFacing(game.maze),
+      game.robot
+    );
     const guide = game.maze.trainingGuide;
     const trainingMessage = guide
       ? `${guide.referenceLabel.replace(/^Load /, "")} loaded into the command list.`
-      : "Practice route loaded into the command list.";
+      : "Generic sweep algorithm loaded into the command list.";
     resetRuntime();
     setGame((previous) =>
       previous

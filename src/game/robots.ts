@@ -7,7 +7,7 @@ export const ROBOTS: RobotConfig[] = [
     callSign: "Kumo",
     description: "A compact crawler built for fast route execution in narrow service corridors.",
     strength: "Fastest and most efficient. Starts with +10 meltdown ticks.",
-    limitation: "Low wall-hit tolerance.",
+    limitation: "No bonus foam, so wasted deployments are costly.",
     accent: "#4fd1c5",
     moveCost: 1,
     turnCost: 1,
@@ -15,7 +15,6 @@ export const ROBOTS: RobotConfig[] = [
     extraMeltdownTicks: 10,
     extraFoamCharges: 0,
     foamEffectMultiplier: 1,
-    wallHitLimit: 2,
     scoreMultiplier: 1.05
   },
   {
@@ -32,7 +31,6 @@ export const ROBOTS: RobotConfig[] = [
     extraMeltdownTicks: 0,
     extraFoamCharges: 2,
     foamEffectMultiplier: 1.25,
-    wallHitLimit: 3,
     scoreMultiplier: 1
   },
   {
@@ -40,7 +38,7 @@ export const ROBOTS: RobotConfig[] = [
     name: "Sora Mapper",
     callSign: "Sora",
     description: "A sensor-forward training robot for careful step-by-step debugging.",
-    strength: "Shows enhanced sensor hints and tolerates more wall hits.",
+    strength: "Shows enhanced sensor hints for careful step-by-step debugging.",
     limitation: "Slightly weaker foam effect and lower score multiplier.",
     accent: "#60a5fa",
     moveCost: 1,
@@ -49,7 +47,6 @@ export const ROBOTS: RobotConfig[] = [
     extraMeltdownTicks: 0,
     extraFoamCharges: 0,
     foamEffectMultiplier: 0.9,
-    wallHitLimit: 5,
     sensorHints: true,
     scoreMultiplier: 0.95
   }

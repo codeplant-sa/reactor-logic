@@ -69,8 +69,7 @@ export interface CopilotSnapshot {
     facing: Direction;
     foamCharges: number;
     meltdownTicks: number;
-    wallHits: number;
-    wallHitLimit: number;
+    lastMoveHitWall: boolean;
   };
   mission: {
     start: Position;

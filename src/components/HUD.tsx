@@ -87,9 +87,9 @@ export default function HUD({ state, controls, bottomLeading }: HUDProps) {
           <Stat icon={<Box size={16} />} label="Blocks" value={state.blocksUsed} />
           <Stat
             icon={<AlertTriangle size={16} />}
-            label="Wall hits"
-            value={`${state.wallHits}/${state.wallHitLimit}`}
-            warning={state.wallHits >= state.wallHitLimit - 1}
+            label="Bumper"
+            value={state.lastMoveHitWall ? "blocked" : "clear"}
+            warning={state.lastMoveHitWall}
           />
           <Stat
             icon={sealed === state.hotspots.length ? <CheckCircle2 size={16} /> : <Target size={16} />}
