@@ -1,23 +1,82 @@
 # Reactor Logic: Foam Run
 
-Expandable React, TypeScript, and Three.js browser game prototype for teaching beginner logic and early coding concepts through a fictional disaster-response robot maze.
+Reactor Logic: Foam Run is a React, TypeScript, and Three.js browser game about programming a fictional disaster-response robot through a damaged coastal research reactor. The player assembles command blocks, previews the resulting Python-like pseudocode, then runs or steps through the program to seal stabilizing-foam hotspots and reach extraction before the reactor gauge runs out.
+
+The project is intentionally arcade-puzzle focused. The Kuroshio facility, stabilizing foam, and reactor systems are fictional gameplay devices inspired by remote-robot disaster response scenarios.
+
+## Screenshots
+
+### Briefing and robot selection
+
+![Briefing and robot selection screen](docs/screenshots/intro.png)
+
+### Robot POV and command editor
+
+![Robot point-of-view maze with command editor](docs/screenshots/command-list.png)
+
+### Mission tray
+
+![Mission tray with briefing, archive, training guidance, and score panels](docs/screenshots/mission-tray.png)
+
+### Python-like code preview
+
+![Mission tray code preview tab](docs/screenshots/code-preview.png)
+
+### Sensor hints
+
+![Sora robot sensor hint panel](docs/screenshots/sensor-hints.png)
+
+### AI Copilot panel
+
+![AI Copilot panel alongside the running game](docs/screenshots/copilot.png)
 
 ## Gameplay
 
-Program a response robot through a compromised fictional coastal research reactor maze. The player chooses a robot, assembles command blocks, previews Python-like pseudocode, then runs or steps through the program to seal stabilizing-foam hotspots and reach extraction before the turn-based meltdown timer expires. The first three levels are fixed training missions with reference solutions that introduce sequence, repeat/if logic, then procedure and while patterns.
-After level 3 is completed, the browser stores training completion in `localStorage` and future robot runs start at level 4, where generated levels begin. Players can also persist `Disable training levels (1-3)` in `localStorage` to start new runs at generated levels immediately.
+Each mission starts with a maze, a robot, one or more unsealed radiation hotspots, a limited foam supply, and a countdown-style reactor gauge. A successful program must move the robot onto every hotspot, deploy foam to seal it, then route the robot to the extraction platform.
 
-![Robot selection and mission briefing](docs/screenshots/intro.png)
+The first three levels are fixed training missions:
 
-The main play view keeps the maze visible on the left and reserves the right panel for the command list and control-module strip. Players can click modules to add commands, drag to reorder, and use the header controls for Run, Step, Pause, and the slide-out mission tray.
+- Level 1 introduces straight-line sequencing and step mode.
+- Level 2 introduces repeat loops and sensor-guarded if blocks.
+- Level 3 introduces procedures, procedure calls, if blocks, and while loops.
 
-![Command list with practice route](docs/screenshots/command-list.png)
+After level 3, the game stores training completion in `localStorage` and starts future runs at level 4. Generated levels use seeded randomness, BFS reachability checks, hotspot placement, route estimates, and scaling timers so each mission remains solvable. Players can also enable `Disable training levels (1-3)` from the Tools tab to start new runs on generated levels immediately.
 
-The mission tray keeps secondary information out of the core programming panel while still exposing the minimap, pseudocode preview, mission log, score, seed controls, and reset tools.
+## Player Tools
 
-![Mission tray with minimap and pseudocode](docs/screenshots/mission-tray.png)
+- **Command List**: Click a control module to append it, drag blocks to reorder them, or select a drop slot before adding new blocks.
+- **CLI mode**: Switch from the visual list to a terminal-style command interface for direct command entry.
+- **Run / Step / Pause**: Execute the full program, debug one instruction at a time, or pause a running routine.
+- **Robot camera / Overhead**: Toggle between the first-person robot view and an overhead maze view.
+- **Pinned map**: Keep the minimap visible while programming.
+- **Mission tray**: Open briefing notes, historical archive progress, Sora sensor hints, pseudocode, seed controls, reset tools, and training skip options.
+- **AI Copilot**: In Cloudflare Pages preview/deploy, ask for hints, reviews, next steps, route explanations, or solutions based on the current maze snapshot.
 
-## Run
+## Control Modules
+
+The block palette is intentionally small enough for beginners but expressive enough for nested logic:
+
+- Movement: `Move Forward`, `Turn Left`, `Turn Right`, `Deploy Foam`
+- Conditions: `If Then`, `If Then Else`
+- Loops: `Repeat N`, `While`
+- Procedures: `Define Procedure`, `Call Procedure`
+- Variables: `Set Counter`, `Increase Counter`, `If Counter`
+
+Available condition reads include `wall_ahead()`, `bumped_wall()`, `on_hotspot()`, `hotspot_ahead()`, `at_extraction()`, `not_at_extraction()`, `foam_remaining > 0`, `hotspots_left > 0`, `radiation_level > value`, and counter comparisons.
+
+## Robots
+
+- **Kumo Scout**: Fastest and most efficient route runner. Starts with extra meltdown time but has no bonus foam.
+- **Tancho Carrier**: Heavier unit with more foam capacity and stronger radiation reduction per seal. Movement costs more time.
+- **Sora Mapper**: Training-focused robot with enhanced sensor hints for step-by-step debugging. It has a lower score multiplier.
+
+## Scoring
+
+Scores reward mission completion, radiation reduced, time remaining, action efficiency, compact block use, foam discipline, and the selected robot multiplier. Successful missions earn 1-5 stars based on action efficiency, block efficiency, and remaining reactor time.
+
+## Local Development
+
+Install dependencies and start the webpack dev server:
 
 ```bash
 npm install
@@ -33,9 +92,9 @@ npm run typecheck
 npm run build
 ```
 
-## Cloudflare Pages
+## Cloudflare Pages and AI Copilot
 
-This project is configured to build as a Cloudflare Pages app with a Pages Function for the AI Copilot. The copilot posts a compact maze/program snapshot to `/api/copilot`, including a deterministic shortest-route plan through all unsealed hotspots to extraction, then calls Workers AI with `@cf/google/gemma-4-26b-a4b-it` through the `AI` binding.
+This project is configured to build as a Cloudflare Pages app with a Pages Function at `/api/copilot`. The copilot sends a compact maze/program snapshot, available blocks, available conditions, and a deterministic shortest-route plan to Workers AI using the `AI` binding and `@cf/google/gemma-4-26b-a4b-it`.
 
 Cloudflare Pages Git settings:
 
@@ -50,8 +109,7 @@ Local Pages preview:
 npm run pages:preview
 ```
 
-The deployed Cloudflare Pages project must have a Workers AI binding named `AI` in the Pages dashboard. The plain webpack dev server does not serve Pages Functions, so the AI Copilot endpoint is available through Cloudflare Pages preview/deploy.
-Workers AI calls use your Cloudflare account in local Pages preview; the `pages:preview` script exposes the `AI` binding with `--ai AI`.
+The deployed Cloudflare Pages project must have a Workers AI binding named `AI`. The plain webpack dev server does not serve Pages Functions, so the AI Copilot endpoint is available through Cloudflare Pages preview or a deployed Pages project. The `pages:preview` script exposes the binding with `--ai AI`.
 
 Direct upload deploy with Wrangler:
 
@@ -60,24 +118,28 @@ npm run cf:whoami
 npm run pages:deploy
 ```
 
-The local `wrangler.jsonc`, `.wrangler/`, `.dev.vars*`, and other Cloudflare/account-specific files are ignored so secrets and deployment-specific settings do not get committed to the public repo. Keep production values in the Cloudflare Pages project settings.
+The local `wrangler.jsonc`, `.wrangler/`, `.dev.vars*`, and other Cloudflare/account-specific files are ignored so secrets and deployment-specific settings do not get committed. Keep production values in the Cloudflare Pages project settings.
 
-## License
+## Project Structure
 
-Licensed under the GNU Affero General Public License v3.0 only. This keeps collaboration open: modified versions and network-deployed derivatives must provide corresponding source under the same license. Commercial use is allowed when those copyleft obligations are met; commercial closed-source forks are not permitted by this license.
-
-## Project Shape
-
-- `src/game/mazeGenerator.ts`: fixed training levels, seeded maze generation, BFS reachability, par-action estimate, and training-route helpers.
-- `src/game/routePlanner.ts`: shortest path planning through unsealed hotspots to extraction for copilot route guidance.
-- `src/game/interpreter.ts`: block execution, conditions, nested control flow, safety cap, mission success/failure.
-- `src/game/blocks.ts`: registry-based block definitions and Python-like pseudocode rendering.
-- `src/game/robots.ts`: configurable robot stats and tradeoffs.
+- `src/App.tsx`: game state orchestration, level flow, training persistence, HUD controls, mission tray, AI Copilot drawer, and execution controls.
+- `src/components/GameScene.tsx`: React Three Fiber maze rendering, robot and hotspot visuals, camera modes, lighting, materials, and post-processing.
+- `src/components/ProgramEditor.tsx`: visual command editor, drag-and-drop program ordering, list/CLI tabs, and block editing controls.
+- `src/components/BlockPalette.tsx`: control module rail and training-solution loader.
+- `src/components/HUD.tsx`: mission status, reactor gauge, resource counters, and top-level action buttons.
+- `src/components/MiniMap.tsx`: compact maze overview for pinned and tray views.
+- `src/components/AiCopilot.tsx`: draggable/pinnable Copilot UI and response rendering.
+- `src/game/mazeGenerator.ts`: fixed training levels, seeded generation, BFS reachability, route estimates, and training solutions.
+- `src/game/routePlanner.ts`: shortest-path planning through unsealed hotspots to extraction for Copilot context.
+- `src/game/interpreter.ts`: block execution, nested control flow, sensor reads, safety caps, wall-hit handling, and success/failure checks.
+- `src/game/blocks.ts`: block registry, default block factories, condition metadata, and pseudocode rendering.
+- `src/game/robots.ts`: robot stat definitions and tradeoffs.
 - `src/game/scoring.ts`: score and star calculation.
-- `src/components/GameScene.tsx`: React Three Fiber maze, camera, robot visuals, hotspots, extraction zone.
-- `src/components/*`: HUD, minimap, block palette, program editor, code preview, briefing, robot selection.
+- `functions/api/copilot.ts`: Cloudflare Pages Function that validates Copilot requests and calls Workers AI.
 
-## Add A Block
+## Extending the Game
+
+### Add a block
 
 Add an entry in `src/game/blocks.ts` with:
 
@@ -89,12 +151,14 @@ Add an entry in `src/game/blocks.ts` with:
 
 Then add execution behavior in `src/game/interpreter.ts` if the block is not a simple primitive or existing control shape. Add the block type to `paletteBlockTypes` to show it in the palette.
 
-## Add A Robot
+### Add a robot
 
 Add a `RobotConfig` entry in `src/game/robots.ts`. The game state applies movement costs, foam capacity, foam strength, wall-hit tolerance, sensor hints, and score multiplier from that config.
 
-## Tune Levels
+### Tune levels
 
-Adjust the predefined training definitions or `generateMaze` in `src/game/mazeGenerator.ts` for maze size, hotspot count, radiation values, foam budget, and meltdown timer scaling. Levels 1-3 are fixed training maps; later levels use seeded randomness plus BFS validation so generated hotspots and extraction remain reachable.
+Adjust the predefined training definitions or `generateMaze` in `src/game/mazeGenerator.ts` for maze size, hotspot count, radiation values, foam budget, and reactor-gauge scaling. Levels 1-3 are fixed training maps; later levels use seeded randomness plus BFS validation so generated hotspots and extraction remain reachable.
 
-The scenario is intentionally fictional and arcade-puzzle focused. Stabilizing foam and the Kuroshio facility are gameplay inventions.
+## License
+
+Licensed under the GNU Affero General Public License v3.0 only. Modified versions and network-deployed derivatives must provide corresponding source under the same license. Commercial use is allowed when those copyleft obligations are met; closed-source commercial forks are not permitted by this license.
