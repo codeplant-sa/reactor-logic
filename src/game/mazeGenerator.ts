@@ -24,6 +24,10 @@ type MazeProfile = {
   clearingMaxSize: number;
   randomOpenChance: number;
   aisleCount: number;
+  wallHoleDensity: number;
+  wallHoleCountJitter: number;
+  hotspotRoomMinRadius: number;
+  hotspotRoomMaxRadius: number;
 };
 
 type PredefinedLevelDefinition = {
@@ -197,7 +201,11 @@ const getMazeProfile = (difficulty: number): MazeProfile => {
       clearingMinSize: 0,
       clearingMaxSize: 0,
       randomOpenChance: 0,
-      aisleCount: 0
+      aisleCount: 0,
+      wallHoleDensity: 0,
+      wallHoleCountJitter: 0,
+      hotspotRoomMinRadius: 0,
+      hotspotRoomMaxRadius: 0
     };
   }
 
@@ -210,7 +218,11 @@ const getMazeProfile = (difficulty: number): MazeProfile => {
     clearingMinSize: 0,
     clearingMaxSize: 0,
     randomOpenChance: 0,
-    aisleCount: 0
+    aisleCount: 0,
+    wallHoleDensity: 0.12,
+    wallHoleCountJitter: 0.45,
+    hotspotRoomMinRadius: 2,
+    hotspotRoomMaxRadius: 3
   };
 };
 
@@ -310,6 +322,169 @@ const countOpenNeighbors = (
       !cells[next.y][next.x].wall
     );
   }).length;
+
+const isOpenCell = (
+  cells: ReturnType<typeof createMazeSkeleton>,
+  position: Position
+): boolean =>
+  position.y > 0 &&
+  position.y < cells.length - 1 &&
+  position.x > 0 &&
+  position.x < cells[0].length - 1 &&
+  !cells[position.y][position.x].wall;
+
+const areAdjacent = (a: Position, b: Position): boolean =>
+  Math.abs(a.x - b.x) + Math.abs(a.y - b.y) === 1;
+
+const isOppositeWallGap = (
+  cells: ReturnType<typeof createMazeSkeleton>,
+  position: Position
+): boolean => {
+  const north = isOpenCell(cells, getNextPosition(position, "north"));
+  const south = isOpenCell(cells, getNextPosition(position, "south"));
+  const east = isOpenCell(cells, getNextPosition(position, "east"));
+  const west = isOpenCell(cells, getNextPosition(position, "west"));
+  return (north && south && !east && !west) || (east && west && !north && !south);
+};
+
+const carveWallHoles = (
+  cells: ReturnType<typeof createMazeSkeleton>,
+  random: () => number,
+  profile: MazeProfile
+) => {
+  if (profile.wallHoleDensity <= 0) {
+    return;
+  }
+
+  const width = cells[0].length;
+  const height = cells.length;
+  const baseCount = Math.round((width - 2) * (height - 2) * profile.wallHoleDensity);
+  const jitter = profile.wallHoleCountJitter * (random() * 2 - 1);
+  const targetCount = Math.max(0, Math.round(baseCount * (1 + jitter)));
+  if (targetCount === 0) {
+    return;
+  }
+
+  const candidates: Array<{ position: Position; opposite: boolean }> = [];
+  for (let y = 1; y < height - 1; y += 1) {
+    for (let x = 1; x < width - 1; x += 1) {
+      if (!cells[y][x].wall) {
+        continue;
+      }
+
+      const position = { x, y };
+      if (countOpenNeighbors(cells, position) === 2) {
+        candidates.push({
+          position,
+          opposite: isOppositeWallGap(cells, position)
+        });
+      }
+    }
+  }
+
+  if (candidates.length === 0) {
+    return;
+  }
+
+  const orderedCandidates = [
+    ...shuffle(
+      candidates.filter((candidate) => candidate.opposite),
+      random
+    ),
+    ...shuffle(
+      candidates.filter((candidate) => !candidate.opposite),
+      random
+    )
+  ];
+  const clampedTargetCount = Math.min(targetCount, orderedCandidates.length);
+  const selected: Position[] = [];
+  const selectedKeys = new Set<string>();
+
+  orderedCandidates.forEach(({ position }) => {
+    if (selected.length >= clampedTargetCount) {
+      return;
+    }
+    if (selected.some((selectedPosition) => areAdjacent(selectedPosition, position))) {
+      return;
+    }
+    selected.push(position);
+    selectedKeys.add(positionKey(position));
+  });
+
+  orderedCandidates.forEach(({ position }) => {
+    if (selected.length >= clampedTargetCount) {
+      return;
+    }
+    const key = positionKey(position);
+    if (selectedKeys.has(key)) {
+      return;
+    }
+    selected.push(position);
+    selectedKeys.add(key);
+  });
+
+  selected.forEach(({ x, y }) => {
+    cells[y][x].wall = false;
+  });
+};
+
+const randomRoomRadius = (
+  random: () => number,
+  minRadius: number,
+  maxRadius: number
+): number =>
+  minRadius +
+  Math.floor(random() * (Math.max(minRadius, maxRadius) - minRadius + 1));
+
+const carveRoomAroundPosition = (
+  cells: ReturnType<typeof createMazeSkeleton>,
+  position: Position,
+  random: () => number,
+  minRadius: number,
+  maxRadius: number
+) => {
+  const xRadius = randomRoomRadius(random, minRadius, maxRadius);
+  const yRadius = randomRoomRadius(random, minRadius, maxRadius);
+  carveRectangle(
+    cells,
+    position.x - xRadius,
+    position.y - yRadius,
+    position.x + xRadius,
+    position.y + yRadius
+  );
+};
+
+const carveHotspotRooms = (
+  cells: ReturnType<typeof createMazeSkeleton>,
+  hotspots: Maze["hotspots"],
+  random: () => number,
+  profile: MazeProfile
+) => {
+  if (profile.hotspotRoomMaxRadius <= 0) {
+    return;
+  }
+
+  const minRadius = Math.max(1, profile.hotspotRoomMinRadius);
+  const maxRadius = Math.max(minRadius, profile.hotspotRoomMaxRadius);
+  hotspots.forEach((hotspot) => {
+    carveRoomAroundPosition(cells, hotspot.position, random, minRadius, maxRadius);
+  });
+};
+
+const carveExtractionRoom = (
+  cells: ReturnType<typeof createMazeSkeleton>,
+  extraction: Position,
+  random: () => number,
+  profile: MazeProfile
+) => {
+  if (profile.hotspotRoomMaxRadius <= 0) {
+    return;
+  }
+
+  const minRadius = Math.max(1, profile.hotspotRoomMinRadius);
+  const maxRadius = Math.max(minRadius, profile.hotspotRoomMaxRadius);
+  carveRoomAroundPosition(cells, extraction, random, minRadius, maxRadius);
+};
 
 const carveOpenResponseZones = (
   cells: ReturnType<typeof createMazeSkeleton>,
@@ -664,6 +839,7 @@ export const generateMaze = (level: number, requestedSeed?: string): Maze => {
   const cells = createMazeSkeleton(width, height);
   carveMaze(cells, random, profile.loopChance);
   carveOpenResponseZones(cells, random, profile);
+  carveWallHoles(cells, random, profile);
 
   const start = { x: 1, y: 1 };
   const provisionalMaze: Maze = {
@@ -709,6 +885,8 @@ export const generateMaze = (level: number, requestedSeed?: string): Maze => {
     radiationValue: 12 + difficulty * 2 + Math.floor(random() * 10),
     sealed: false
   }));
+  carveHotspotRooms(cells, hotspots, random, profile);
+  carveExtractionRoom(cells, extraction, random, profile);
 
   const baseRadiation = 24 + difficulty * 4;
   const initialFoam = hotspotCount + 1;

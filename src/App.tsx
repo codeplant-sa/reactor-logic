@@ -8,6 +8,7 @@ import {
   Code2,
   Github,
   Info,
+  LogOut,
   Map as MapIcon,
   Pause,
   Play,
@@ -65,16 +66,19 @@ import {
   generateMaze,
   getNextPosition,
   isWall,
+  positionKey,
   samePosition
 } from "./game/mazeGenerator";
 import { calculateScore } from "./game/scoring";
 import {
+  ChildSlot,
   Direction,
   ExecutionRuntime,
   GameState,
   ProgramBlock,
   RobotConfig
 } from "./game/types";
+import { getRobotById } from "./game/robots";
 
 const GITHUB_REPO_URL = "https://github.com/codeplant-sa/reactor-logic";
 const START_FACING_PREFERENCE: Direction[] = ["east", "south", "north", "west"];
@@ -87,6 +91,9 @@ const RUN_STEP_INTERVAL_MS = 100;
 const TRAINING_COMPLETE_STORAGE_KEY = "reactor-logic.training-complete";
 const TRAINING_DISABLED_STORAGE_KEY = "reactor-logic.training-disabled";
 const HISTORICAL_ARCHIVE_STORAGE_KEY = "reactor-logic.historical-archive";
+const ACTIVE_MISSION_STORAGE_KEY = "reactor-logic.active-mission";
+const SAVED_PROGRAM_STORAGE_PREFIX = "reactor-logic.saved-program";
+const SAVED_PROGRAM_STORAGE_VERSION = 1;
 const COPILOT_FLOAT_STORAGE_KEY = "reactor-logic.copilot-float";
 const COPILOT_FLOAT_MARGIN = 12;
 const COPILOT_FLOAT_WIDTH = 390;
@@ -116,11 +123,26 @@ interface HistoricalPauseState {
   resumeAfterDismiss: boolean;
 }
 
+interface StoredMissionDescriptor {
+  robotId: string;
+  level: number;
+  seed: string;
+}
+
+interface RestoredMission {
+  robot: RobotConfig;
+  game: GameState;
+  level: number;
+  seedDraft: string;
+}
+
 type MissionTrayTabId =
   | "briefing"
   | "intel"
   | "code"
   | "tools";
+
+type ExecutionMode = "program" | "cli";
 
 interface MissionTrayTab {
   id: MissionTrayTabId;
@@ -350,6 +372,178 @@ const writeUnlockedHistoricalFactIds = (factIds: number[]) => {
   }
 };
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+const getMissionDescriptor = (state: GameState): StoredMissionDescriptor => ({
+  robotId: state.robot.id,
+  level: state.level,
+  seed: state.seed
+});
+
+const getSavedProgramStorageKey = ({
+  robotId,
+  level,
+  seed
+}: StoredMissionDescriptor): string =>
+  `${SAVED_PROGRAM_STORAGE_PREFIX}.v${SAVED_PROGRAM_STORAGE_VERSION}.${robotId}.${level}.${encodeURIComponent(seed)}`;
+
+const readActiveMissionDescriptor = (): StoredMissionDescriptor | null => {
+  try {
+    const raw = window.localStorage.getItem(ACTIVE_MISSION_STORAGE_KEY);
+    if (!raw) return null;
+
+    const parsed = JSON.parse(raw);
+    if (!isRecord(parsed)) return null;
+
+    const { robotId, level, seed } = parsed;
+    if (
+      typeof robotId !== "string" ||
+      typeof seed !== "string" ||
+      typeof level !== "number" ||
+      !Number.isInteger(level) ||
+      level < 1
+    ) {
+      return null;
+    }
+
+    return { robotId, level, seed };
+  } catch {
+    return null;
+  }
+};
+
+const writeActiveMissionDescriptor = (descriptor: StoredMissionDescriptor) => {
+  try {
+    window.localStorage.setItem(
+      ACTIVE_MISSION_STORAGE_KEY,
+      JSON.stringify(descriptor)
+    );
+  } catch {
+    // Local storage can be unavailable in private browsing or locked-down embeds.
+  }
+};
+
+const clearActiveMissionDescriptor = () => {
+  try {
+    window.localStorage.removeItem(ACTIVE_MISSION_STORAGE_KEY);
+  } catch {
+    // Local storage can be unavailable in private browsing or locked-down embeds.
+  }
+};
+
+const sanitizeProgramParams = (
+  value: unknown
+): ProgramBlock["params"] => {
+  if (!isRecord(value)) return {};
+
+  return Object.fromEntries(
+    Object.entries(value).filter(
+      (entry): entry is [string, string | number | boolean] => {
+        const [, paramValue] = entry;
+        return (
+          typeof paramValue === "string" ||
+          typeof paramValue === "boolean" ||
+          (typeof paramValue === "number" && Number.isFinite(paramValue))
+        );
+      }
+    )
+  );
+};
+
+const sanitizeProgramBlock = (value: unknown): ProgramBlock | null => {
+  if (!isRecord(value)) return null;
+
+  const { id, type } = value;
+  if (
+    typeof id !== "string" ||
+    id.length === 0 ||
+    typeof type !== "string" ||
+    !blockDefinitions[type]
+  ) {
+    return null;
+  }
+
+  const definition = blockDefinitions[type];
+  const params = sanitizeProgramParams(value.params);
+  const children = isRecord(value.children) ? value.children : undefined;
+  const sanitizedChildren: ProgramBlock["children"] = {};
+
+  definition.childSlots?.forEach((slot: ChildSlot) => {
+    const rawChildren = children?.[slot];
+    if (!Array.isArray(rawChildren)) return;
+
+    sanitizedChildren[slot] = rawChildren
+      .map(sanitizeProgramBlock)
+      .filter((block): block is ProgramBlock => Boolean(block));
+  });
+
+  return {
+    id,
+    type,
+    params,
+    children:
+      Object.keys(sanitizedChildren).length > 0
+        ? sanitizedChildren
+        : undefined
+  };
+};
+
+const readSavedProgram = (
+  descriptor: StoredMissionDescriptor
+): ProgramBlock[] | null => {
+  try {
+    const raw = window.localStorage.getItem(
+      getSavedProgramStorageKey(descriptor)
+    );
+    if (!raw) return null;
+
+    const parsed = JSON.parse(raw);
+    const rawProgram = Array.isArray(parsed)
+      ? parsed
+      : isRecord(parsed) && Array.isArray(parsed.program)
+        ? parsed.program
+        : null;
+    if (!rawProgram) return null;
+
+    return rawProgram
+      .map(sanitizeProgramBlock)
+      .filter((block): block is ProgramBlock => Boolean(block));
+  } catch {
+    return null;
+  }
+};
+
+const writeSavedProgram = (
+  descriptor: StoredMissionDescriptor,
+  program: ProgramBlock[]
+) => {
+  try {
+    const storageKey = getSavedProgramStorageKey(descriptor);
+    if (program.length === 0) {
+      window.localStorage.removeItem(storageKey);
+      return;
+    }
+
+    window.localStorage.setItem(
+      storageKey,
+      JSON.stringify({
+        version: SAVED_PROGRAM_STORAGE_VERSION,
+        updatedAt: Date.now(),
+        program
+      })
+    );
+  } catch {
+    // Local storage can be unavailable in private browsing or locked-down embeds.
+  }
+};
+
+const writeSavedProgramForState = (state: GameState) => {
+  const descriptor = getMissionDescriptor(state);
+  writeActiveMissionDescriptor(descriptor);
+  writeSavedProgram(descriptor, state.program);
+};
+
 const getHistoricalGameKey = (state: GameState): string =>
   `${state.level}:${state.seed}`;
 
@@ -419,6 +613,7 @@ const createGameState = (
     facing: startFacing,
     program,
     variables: { counter: 0 },
+    memory: {},
     hotspots,
     foamCharges,
     meltdownTicks,
@@ -432,6 +627,73 @@ const createGameState = (
     missionLog,
     executionStatus: "idle"
   };
+};
+
+const applyProgramToGameState = (
+  state: GameState,
+  program: ProgramBlock[]
+): GameState => ({
+  ...state,
+  program,
+  blocksUsed: countBlocks(program)
+});
+
+const cliActionToBlockType = (action: CliCommand["action"]): string => {
+  switch (action) {
+    case "forward":
+      return "moveForward";
+    case "left":
+      return "turnLeft";
+    case "right":
+      return "turnRight";
+    case "foam":
+      return "deployFoam";
+    default:
+      return "moveForward";
+  }
+};
+
+const createCliExecutionBlocks = (commands: CliCommand[]): ProgramBlock[] =>
+  commands.flatMap((command) =>
+    Array.from({ length: command.repeat }, () =>
+      createBlock(cliActionToBlockType(command.action))
+    )
+  );
+
+const formatCliStepCount = (count: number): string =>
+  `${count} CLI ${count === 1 ? "step" : "steps"}`;
+
+const restoreSavedProgram = (state: GameState): GameState => {
+  const savedProgram = readSavedProgram(getMissionDescriptor(state));
+  return savedProgram === null
+    ? state
+    : applyProgramToGameState(state, savedProgram);
+};
+
+const createRestoredActiveMission = (): RestoredMission | null => {
+  const descriptor = readActiveMissionDescriptor();
+  if (!descriptor) return null;
+
+  try {
+    const robot = getRobotById(descriptor.robotId);
+    const program = readSavedProgram(descriptor) ?? [];
+    const game = createGameState(
+      robot,
+      descriptor.level,
+      descriptor.seed,
+      program
+    );
+
+    return {
+      robot,
+      game,
+      level: game.level,
+      seedDraft: game.seed
+    };
+  } catch {
+    clearActiveMissionDescriptor();
+    return null;
+  }
 };
 
 function ScorePanel({ state }: { state: GameState }) {
@@ -483,6 +745,16 @@ function ScorePanel({ state }: { state: GameState }) {
   );
 }
 
+const getTileMemoryCount = (
+  state: GameState,
+  position: { x: number; y: number }
+): number => Math.min(2, Math.max(0, state.memory[positionKey(position)] ?? 0));
+
+const formatTileMemory = (count: number): string => {
+  if (count <= 0) return "unmarked";
+  return count === 1 ? "once" : "twice";
+};
+
 function SensorPanel({ state }: { state: GameState }) {
   if (!state.robot.sensorHints) {
     return null;
@@ -495,6 +767,11 @@ function SensorPanel({ state }: { state: GameState }) {
   const hotspotAhead = state.hotspots.some(
     (hotspot) => !hotspot.sealed && samePosition(hotspot.position, next)
   );
+  const wallAhead = isWall(state.maze, next);
+  const currentMemory = formatTileMemory(getTileMemoryCount(state, state.position));
+  const aheadMemory = wallAhead
+    ? "wall"
+    : formatTileMemory(getTileMemoryCount(state, next));
 
   return (
     <section className="sensor-panel">
@@ -505,7 +782,7 @@ function SensorPanel({ state }: { state: GameState }) {
       <dl>
         <div>
           <dt>wall_ahead()</dt>
-          <dd>{isWall(state.maze, next) ? "true" : "false"}</dd>
+          <dd>{wallAhead ? "true" : "false"}</dd>
         </div>
         <div>
           <dt>bumped_wall()</dt>
@@ -522,6 +799,14 @@ function SensorPanel({ state }: { state: GameState }) {
         <div>
           <dt>counter</dt>
           <dd>{state.variables.counter}</dd>
+        </div>
+        <div>
+          <dt>current tile memory</dt>
+          <dd>{currentMemory}</dd>
+        </div>
+        <div>
+          <dt>ahead tile memory</dt>
+          <dd>{aheadMemory}</dd>
         </div>
       </dl>
     </section>
@@ -609,7 +894,11 @@ const buildCopilotSnapshot = (state: GameState): CopilotSnapshot => ({
     foamCharges: state.foamCharges,
     meltdownTicks: state.meltdownTicks,
     meltdownLimit: state.meltdownLimit,
-    lastMoveHitWall: state.lastMoveHitWall
+    lastMoveHitWall: state.lastMoveHitWall,
+    currentTileMemory: getTileMemoryCount(state, state.position),
+    aheadTileMemory: isWall(state.maze, getNextPosition(state.position, state.facing))
+      ? null
+      : getTileMemoryCount(state, getNextPosition(state.position, state.facing))
   },
   mission: {
     start: state.maze.start,
@@ -867,8 +1156,15 @@ function CodePlantCorner() {
 }
 
 export default function App() {
-  const [selectedRobot, setSelectedRobot] = useState<RobotConfig | null>(null);
-  const [game, setGame] = useState<GameState | null>(null);
+  const [initialMission] = useState<RestoredMission | null>(
+    createRestoredActiveMission
+  );
+  const [selectedRobot, setSelectedRobot] = useState<RobotConfig | null>(
+    () => initialMission?.robot ?? null
+  );
+  const [game, setGame] = useState<GameState | null>(
+    () => initialMission?.game ?? null
+  );
   const [trainingComplete, setTrainingComplete] = useState(readTrainingComplete);
   const [trainingDisabled, setTrainingDisabled] = useState(readTrainingDisabled);
   const [assetsReady, setAssetsReady] = useState(false);
@@ -879,8 +1175,12 @@ export default function App() {
     label: "Starting asset check"
   });
   const [preloadError, setPreloadError] = useState<string | undefined>();
-  const [level, setLevel] = useState(getStartingLevel);
-  const [seedDraft, setSeedDraft] = useState("");
+  const [level, setLevel] = useState(
+    () => initialMission?.level ?? getStartingLevel()
+  );
+  const [seedDraft, setSeedDraft] = useState(
+    () => initialMission?.seedDraft ?? ""
+  );
   const [trayOpen, setTrayOpen] = useState(false);
   const [copilotOpen, setCopilotOpen] = useState(false);
   const [copilotFloat, setCopilotFloat] = useState(readCopilotFloatState);
@@ -902,6 +1202,8 @@ export default function App() {
   const [cameraViewMode, setCameraViewMode] = useState<CameraViewMode>("robot");
   const [musicMuted, setMusicMuted] = useState(isBackgroundMusicMuted());
   const runtimeRef = useRef<ExecutionRuntime | null>(null);
+  const cliQueueRef = useRef<ProgramBlock[]>([]);
+  const executionModeRef = useRef<ExecutionMode | null>(null);
   const levelTransitionTimerRef = useRef<number | null>(null);
   const historicalPauseRef = useRef<HistoricalPauseState | null>(null);
   const historicalHotspotMonitorRef =
@@ -922,6 +1224,8 @@ export default function App() {
 
   const resetRuntime = () => {
     runtimeRef.current = null;
+    cliQueueRef.current = [];
+    executionModeRef.current = null;
   };
 
   const clearLevelTransitionTimer = () => {
@@ -1007,16 +1311,21 @@ export default function App() {
     []
   );
 
+  useEffect(() => {
+    if (!game) return;
+    writeSavedProgramForState(game);
+  }, [game?.program, game?.robot.id, game?.level, game?.seed]);
+
   const beginMission = (robot: RobotConfig, nextLevel = level, seed?: string) => {
     clearLevelTransitionTimer();
     clearHistoricalRecordOverlay();
     setLevelTransitionLabel(null);
     setShowMissionSummary(false);
     resetRuntime();
-    const created = createGameState(robot, nextLevel, seed);
+    const created = restoreSavedProgram(createGameState(robot, nextLevel, seed));
     stopIntroMusic();
     setSelectedRobot(robot);
-    setLevel(nextLevel);
+    setLevel(created.level);
     setSeedDraft(created.seed);
     setGame(created);
     setBackgroundMusicMuted(musicMuted);
@@ -1028,7 +1337,10 @@ export default function App() {
   const enterBriefing = () => {
     setBriefingEntered(true);
     setBackgroundMusicMuted(musicMuted);
-    if (!musicMuted) {
+    if (!musicMuted && game) {
+      stopIntroMusic();
+      playBackgroundMusic();
+    } else if (!musicMuted) {
       playIntroMusic();
     }
   };
@@ -1043,11 +1355,80 @@ export default function App() {
   };
 
   const executeStep = useCallback((nextStatus: GameState["executionStatus"]) => {
+    const queuedCliBlock = cliQueueRef.current[0];
+    const shouldExecuteCli =
+      Boolean(queuedCliBlock) ||
+      (executionModeRef.current === "cli" &&
+        game?.executionStatus === "running");
+
+    if (shouldExecuteCli) {
+      if (!queuedCliBlock) {
+        executionModeRef.current = null;
+        setGame((previous) =>
+          previous && previous.executionStatus === "running"
+            ? { ...previous, executionStatus: "idle", activeBlockId: undefined }
+            : previous
+        );
+        return;
+      }
+
+      setGame((previous) => {
+        if (!previous) return previous;
+        if (previous.executionStatus === "failed" || previous.executionStatus === "success") {
+          cliQueueRef.current = [];
+          executionModeRef.current = null;
+          return previous;
+        }
+
+        const remainingCliBlocks = cliQueueRef.current.slice(1);
+        const result = executeNextInstruction(
+          {
+            ...previous,
+            executionStatus: "running",
+            activeBlockId: undefined
+          },
+          createExecutionRuntime([queuedCliBlock])
+        );
+        let nextState = result.state;
+        cliQueueRef.current =
+          nextState.executionStatus === "failed" ||
+          nextState.executionStatus === "success"
+            ? []
+            : remainingCliBlocks;
+        executionModeRef.current =
+          nextState.executionStatus === "failed" ||
+          nextState.executionStatus === "success"
+            ? null
+            : cliQueueRef.current.length > 0 || nextStatus === "running"
+              ? "cli"
+              : null;
+
+        if (
+          nextState.executionStatus !== "failed" &&
+          nextState.executionStatus !== "success"
+        ) {
+          nextState = {
+            ...nextState,
+            executionStatus:
+              cliQueueRef.current.length > 0 ? nextStatus : "idle",
+            activeBlockId:
+              cliQueueRef.current.length > 0 ? nextState.activeBlockId : undefined
+          };
+        }
+        if (nextState.executionStatus === "success") {
+          nextState = { ...nextState, score: calculateScore(nextState) };
+        }
+        return nextState;
+      });
+      return;
+    }
+
     setGame((previous) => {
       if (!previous) return previous;
       if (previous.executionStatus === "failed" || previous.executionStatus === "success") {
         return previous;
       }
+      executionModeRef.current = "program";
       const runtime =
         runtimeRef.current ?? createExecutionRuntime(previous.program);
       const result = executeNextInstruction(
@@ -1070,7 +1451,7 @@ export default function App() {
       }
       return nextState;
     });
-  }, []);
+  }, [game?.executionStatus]);
 
   useEffect(() => {
     if (game?.executionStatus !== "running") {
@@ -1236,65 +1617,27 @@ export default function App() {
       return ["Mission ended. Reset robot to continue."];
     }
 
-    const outputLines: string[] = [];
-    let nextState = game;
-
-    runCommands: for (const [commandIndex, command] of commands.entries()) {
-      const blockType =
-        command.action === "forward"
-          ? "moveForward"
-          : command.action === "left"
-            ? "turnLeft"
-            : command.action === "right"
-              ? "turnRight"
-              : "deployFoam";
-
-      for (let step = 0; step < command.repeat; step += 1) {
-        const block = createBlock(blockType);
-        const result = executeNextInstruction(
-          {
-            ...nextState,
-            executionStatus: "running",
-            activeBlockId: undefined
-          },
-          createExecutionRuntime([block])
-        );
-        nextState = result.state;
-        const latestMessage =
-          nextState.missionLog[0] ?? `${command.action} executed.`;
-        const commandPrefix =
-          commands.length > 1 ? `[${commandIndex + 1}/${commands.length}] ` : "";
-        const loopPrefix =
-          command.repeat > 1 ? `${step + 1}/${command.repeat}: ` : "";
-        outputLines.push(`${commandPrefix}${loopPrefix}${latestMessage}`);
-
-        if (
-          nextState.executionStatus === "failed" ||
-          nextState.executionStatus === "success"
-        ) {
-          break runCommands;
-        }
-      }
-    }
-
-    if (
-      nextState.executionStatus !== "failed" &&
-      nextState.executionStatus !== "success"
-    ) {
-      nextState = {
-        ...nextState,
-        executionStatus: "idle",
-        activeBlockId: undefined
-      };
-    }
-
-    if (nextState.executionStatus === "success") {
-      nextState = { ...nextState, score: calculateScore(nextState) };
+    if (cliQueueRef.current.length > 0) {
+      return [
+        "CLI batch is paused. Press Run to continue or reset robot before entering more commands."
+      ];
     }
 
     resetRuntime();
-    setGame(nextState);
-    return outputLines;
+    cliQueueRef.current = createCliExecutionBlocks(commands);
+    executionModeRef.current = "cli";
+    setGame((previous) =>
+      previous
+        ? {
+            ...previous,
+            executionStatus: "running",
+            activeBlockId: undefined
+          }
+        : previous
+    );
+    return [
+      `Queued ${formatCliStepCount(cliQueueRef.current.length)}. Executing one step at a time.`
+    ];
   };
 
   const resetRobot = (programOverride?: ProgramBlock[]) => {
@@ -1325,6 +1668,7 @@ export default function App() {
   const quitMission = () => {
     clearLevelTransitionTimer();
     clearHistoricalRecordOverlay();
+    clearActiveMissionDescriptor();
     setLevelTransitionLabel(null);
     setShowMissionSummary(false);
     setSelectedRobot(null);
@@ -1355,9 +1699,11 @@ export default function App() {
     setLevelTransitionLabel(`Loading level ${nextLevel}`);
     clearLevelTransitionTimer();
     levelTransitionTimerRef.current = window.setTimeout(() => {
-      const created = createGameState(selectedRobot, nextLevel);
+      const created = restoreSavedProgram(
+        createGameState(selectedRobot, nextLevel)
+      );
       resetRuntime();
-      setLevel(nextLevel);
+      setLevel(created.level);
       setGame(created);
       setSeedDraft(created.seed);
       setLevelTransitionLabel(null);
@@ -1684,19 +2030,24 @@ export default function App() {
     });
   }, [copilotOpen]);
 
-  const canRun = useMemo(
-    () =>
-      Boolean(
-        game &&
-          game.program.length > 0 &&
-          game.executionStatus !== "failed" &&
-          game.executionStatus !== "success"
-      ),
-    [game]
+  const hasQueuedCliCommands = cliQueueRef.current.length > 0;
+  const canRun = Boolean(
+    game &&
+      (game.program.length > 0 || hasQueuedCliCommands) &&
+      game.executionStatus !== "failed" &&
+      game.executionStatus !== "success"
   );
 
   const runProgram = () => {
     if (!game || !canRun || game.executionStatus === "running") return;
+    if (cliQueueRef.current.length > 0) {
+      executionModeRef.current = "cli";
+      setGame((previous) =>
+        previous ? { ...previous, executionStatus: "running" } : previous
+      );
+      return;
+    }
+    executionModeRef.current = "program";
     if (!runtimeRef.current) {
       runtimeRef.current = createExecutionRuntime(game.program);
     }
@@ -1818,8 +2169,13 @@ export default function App() {
               <button type="button" onClick={loadSeed}>
                 Load
               </button>
-              <button type="button" onClick={quitMission}>
-                Robot
+              <button
+                type="button"
+                title="Quit to robot selection"
+                onClick={quitMission}
+              >
+                <LogOut size={15} />
+                Quit mission
               </button>
             </div>
           </section>
@@ -1878,6 +2234,14 @@ export default function App() {
             <button type="button" onClick={() => resetRobot()}>
               <RotateCcw size={15} />
               Reset robot
+            </button>
+            <button
+              type="button"
+              title="Quit to robot selection"
+              onClick={quitMission}
+            >
+              <LogOut size={15} />
+              Quit
             </button>
             <button
               type="button"

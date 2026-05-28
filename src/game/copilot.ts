@@ -71,6 +71,8 @@ export interface CopilotSnapshot {
     meltdownTicks: number;
     meltdownLimit: number;
     lastMoveHitWall: boolean;
+    currentTileMemory: number;
+    aheadTileMemory: number | null;
   };
   mission: {
     start: Position;

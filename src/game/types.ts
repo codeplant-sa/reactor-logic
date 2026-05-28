@@ -27,7 +27,13 @@ export type ConditionType =
   | "foam_remaining_gt_0"
   | "hotspots_left_gt_0"
   | "radiation_level_gt"
-  | "counter_compare";
+  | "counter_compare"
+  | "current_tile_unmarked"
+  | "current_tile_marked_once"
+  | "current_tile_marked_twice"
+  | "ahead_tile_unmarked"
+  | "ahead_tile_marked_once"
+  | "ahead_tile_marked_twice";
 
 export type CounterOperator = "<" | "<=" | "==" | "!=" | ">=" | ">";
 
@@ -103,6 +109,8 @@ export interface GameVariables {
   counter: number;
 }
 
+export type TileMemory = Record<string, number>;
+
 export interface GameState {
   level: number;
   seed: string;
@@ -112,6 +120,7 @@ export interface GameState {
   facing: Direction;
   program: ProgramBlock[];
   variables: GameVariables;
+  memory: TileMemory;
   hotspots: Hotspot[];
   foamCharges: number;
   meltdownTicks: number;
@@ -155,7 +164,7 @@ export interface BlockDefinition {
     | { kind: "procedure" };
   toPseudoCode: (block: ProgramBlock, context: CodeGenContext) => string[];
   description: string;
-  concept: "sequence" | "condition" | "loop" | "procedure" | "variable";
+  concept: "sequence" | "condition" | "loop" | "procedure" | "variable" | "memory";
 }
 
 export interface ExecutionFrame {

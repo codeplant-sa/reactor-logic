@@ -64,6 +64,36 @@ export const CONDITION_OPTIONS: Array<{
     type: "counter_compare",
     label: "counter comparison",
     help: "Compares the user variable counter to a number."
+  },
+  {
+    type: "current_tile_unmarked",
+    label: "current tile unmarked",
+    help: "True when the robot has not marked its current tile."
+  },
+  {
+    type: "current_tile_marked_once",
+    label: "current tile marked once",
+    help: "True when the robot has marked its current tile one time."
+  },
+  {
+    type: "current_tile_marked_twice",
+    label: "current tile marked twice",
+    help: "True when the robot has marked its current tile two or more times."
+  },
+  {
+    type: "ahead_tile_unmarked",
+    label: "ahead tile unmarked",
+    help: "True when the open tile ahead has not been marked."
+  },
+  {
+    type: "ahead_tile_marked_once",
+    label: "ahead tile marked once",
+    help: "True when the open tile ahead has been marked one time."
+  },
+  {
+    type: "ahead_tile_marked_twice",
+    label: "ahead tile marked twice",
+    help: "True when the open tile ahead has been marked two or more times."
   }
 ];
 
@@ -129,6 +159,18 @@ export const conditionToPseudo = (block: ProgramBlock): string => {
       return `radiation_level > ${threshold}`;
     case "counter_compare":
       return `counter ${operator} ${counterValue}`;
+    case "current_tile_unmarked":
+      return "current_tile_unmarked()";
+    case "current_tile_marked_once":
+      return "current_tile_marked_once()";
+    case "current_tile_marked_twice":
+      return "current_tile_marked_twice()";
+    case "ahead_tile_unmarked":
+      return "ahead_tile_unmarked()";
+    case "ahead_tile_marked_once":
+      return "ahead_tile_marked_once()";
+    case "ahead_tile_marked_twice":
+      return "ahead_tile_marked_twice()";
     default:
       return "wall_ahead()";
   }
@@ -316,6 +358,17 @@ export const blockDefinitions: Record<string, BlockDefinition> = {
     description: "Add a number to the counter variable.",
     concept: "variable"
   },
+  markTile: {
+    type: "markTile",
+    label: "Mark Tile",
+    icon: "Mk",
+    category: "variable",
+    createDefaultBlock: () => block("markTile"),
+    interpreter: { kind: "variable" },
+    toPseudoCode: (_item, context) => [`${indent(context.indent)}mark_tile()`],
+    description: "Increase the memory mark on the robot's current tile up to two.",
+    concept: "memory"
+  },
   ifCounter: {
     type: "ifCounter",
     label: "If Counter",
@@ -353,6 +406,7 @@ export const paletteBlockTypes = [
   "callProcedure",
   "setCounter",
   "increaseCounter",
+  "markTile",
   "ifCounter"
 ];
 

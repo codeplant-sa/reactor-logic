@@ -14,7 +14,8 @@ const conceptText: Record<string, string> = {
   condition: "Conditionals let the robot choose a command path from sensor data.",
   loop: "Loops reduce repeated commands. Step mode shows each loop pass.",
   procedure: "Procedures name a reusable routine so a long route can stay readable.",
-  variable: "Variables store small values. Here, counter is a simple number."
+  variable: "Variables store small values. Here, counter is a simple number.",
+  memory: "Memory marks tiles so the robot can reason about where it has explored."
 };
 
 export default function CodePreview({ program }: CodePreviewProps) {

@@ -2,6 +2,7 @@ import { blockDefinitions } from "./blocks";
 import {
   getNextPosition,
   isWall,
+  positionKey,
   samePosition,
   turnLeft,
   turnRight
@@ -28,6 +29,9 @@ const log = (state: GameState, message: string): GameState => ({
 
 const hotspotCountLeft = (state: GameState): number =>
   state.hotspots.filter((hotspot) => !hotspot.sealed).length;
+
+const getTileMemoryCount = (state: GameState, position: { x: number; y: number }): number =>
+  Math.min(2, Math.max(0, state.memory[positionKey(position)] ?? 0));
 
 const fail = (state: GameState, reason: string): GameState =>
   log(
@@ -108,6 +112,10 @@ const compare = (
 export const evaluateCondition = (state: GameState, block: ProgramBlock): boolean => {
   const condition = block.params.condition as ConditionType | undefined;
   const nextPosition = getNextPosition(state.position, state.facing);
+  const currentMemoryCount = getTileMemoryCount(state, state.position);
+  const aheadMemoryCount = isWall(state.maze, nextPosition)
+    ? -1
+    : getTileMemoryCount(state, nextPosition);
 
   switch (condition) {
     case "wall_ahead":
@@ -138,6 +146,18 @@ export const evaluateCondition = (state: GameState, block: ProgramBlock): boolea
         (block.params.operator as CounterOperator | undefined) ?? "<",
         Number(block.params.counterValue ?? 3)
       );
+    case "current_tile_unmarked":
+      return currentMemoryCount === 0;
+    case "current_tile_marked_once":
+      return currentMemoryCount === 1;
+    case "current_tile_marked_twice":
+      return currentMemoryCount >= 2;
+    case "ahead_tile_unmarked":
+      return aheadMemoryCount === 0;
+    case "ahead_tile_marked_once":
+      return aheadMemoryCount === 1;
+    case "ahead_tile_marked_twice":
+      return aheadMemoryCount >= 2;
     default:
       return false;
   }
@@ -314,6 +334,23 @@ const executeVariable = (state: GameState, block: ProgramBlock): GameState => {
     );
   }
 
+  if (block.type === "markTile") {
+    const key = positionKey(state.position);
+    const currentCount = getTileMemoryCount(state, state.position);
+    const nextCount = Math.min(2, currentCount + 1);
+    const label = nextCount === 1 ? "once" : "twice";
+    return log(
+      {
+        ...state,
+        memory: {
+          ...state.memory,
+          [key]: nextCount
+        }
+      },
+      `${state.robot.callSign} marked tile ${state.position.x}, ${state.position.y} ${label}.`
+    );
+  }
+
   return fail(state, `Unknown variable block: ${block.type}`);
 };
 
@@ -339,6 +376,7 @@ export const executeNextInstruction = (
   let nextState: GameState = {
     ...state,
     variables: { ...state.variables },
+    memory: { ...state.memory },
     hotspots: state.hotspots.map((hotspot) => ({ ...hotspot })),
     pathTrace: [...state.pathTrace],
     missionLog: [...state.missionLog],
