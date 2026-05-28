@@ -220,6 +220,56 @@ export const HISTORICAL_FACTS: HistoricalFact[] = [
       "Cleanup and environmental monitoring efforts at Fukushima continue more than a decade later.",
     category: "cleanup",
     unlockOrder: 20
+  },
+  {
+    id: 21,
+    year: 2011,
+    timestamp: "March 2011",
+    title: "Evacuation Zone Expanded",
+    shortText:
+      "Authorities expanded evacuation orders around Fukushima Daiichi as the emergency escalated.",
+    category: "safety",
+    unlockOrder: 21
+  },
+  {
+    id: 22,
+    year: 2011,
+    timestamp: "March 14, 2011",
+    title: "Explosion at Reactor Unit 3",
+    shortText:
+      "A hydrogen explosion damaged the Reactor Unit 3 building during the crisis.",
+    category: "reactor",
+    unlockOrder: 22
+  },
+  {
+    id: 23,
+    year: 2011,
+    timestamp: "March 15, 2011",
+    title: "Unit 4 Building Damaged",
+    shortText:
+      "The Unit 4 reactor building was damaged, adding new hazards for emergency responders.",
+    category: "safety",
+    unlockOrder: 23
+  },
+  {
+    id: 24,
+    year: 2011,
+    timestamp: "April 2011",
+    title: "Accident Rated Level 7",
+    shortText:
+      "Japan raised the accident rating to INES Level 7, the highest category on the international nuclear event scale.",
+    category: "safety",
+    unlockOrder: 24
+  },
+  {
+    id: 25,
+    year: 2011,
+    timestamp: "December 2011",
+    title: "Cold Shutdown Condition Announced",
+    shortText:
+      "Authorities announced cold shutdown conditions, marking a more stable phase of emergency response.",
+    category: "cooling",
+    unlockOrder: 25
   }
 ];
 

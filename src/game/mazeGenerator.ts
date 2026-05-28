@@ -932,6 +932,8 @@ const configuredBlock = (
 const move = (): ProgramBlock => createBlock("moveForward");
 const turnRightBlock = (): ProgramBlock => createBlock("turnRight");
 const turnLeftBlock = (): ProgramBlock => createBlock("turnLeft");
+const deployFoamBlock = (): ProgramBlock => createBlock("deployFoam");
+const markTileBlock = (): ProgramBlock => createBlock("markTile");
 
 const repeatBlock = (count: number, body: ProgramBlock[]): ProgramBlock =>
   configuredBlock("repeat", { count }, { body });
@@ -950,24 +952,41 @@ const defineProcedureBlock = (
 const callProcedureBlock = (name: string): ProgramBlock =>
   configuredBlock("callProcedure", { name });
 
+const markIfUnmarkedBlock = (): ProgramBlock =>
+  ifBlock("current_tile_unmarked", [markTileBlock()]);
+
+const moveIfAheadUnmarkedBlock = (): ProgramBlock =>
+  ifBlock("ahead_tile_unmarked", [move()]);
+
+const memoryRouteStep = (): ProgramBlock[] => [
+  markIfUnmarkedBlock(),
+  moveIfAheadUnmarkedBlock()
+];
+
 const buildLevelOneTrainingProgram = (): ProgramBlock[] => [
+  markIfUnmarkedBlock(),
   move(),
   move(),
   move(),
-  createBlock("deployFoam"),
+  markIfUnmarkedBlock(),
+  deployFoamBlock(),
   move(),
   move(),
-  move()
+  move(),
+  markIfUnmarkedBlock()
 ];
 
 const buildLevelTwoTrainingProgram = (): ProgramBlock[] => [
-  repeatBlock(2, [move()]),
-  ifBlock("on_hotspot", [createBlock("deployFoam")]),
+  repeatBlock(2, memoryRouteStep()),
+  markIfUnmarkedBlock(),
+  ifBlock("on_hotspot", [deployFoamBlock()]),
   turnRightBlock(),
-  repeatBlock(2, [move()]),
-  ifBlock("on_hotspot", [createBlock("deployFoam")]),
+  repeatBlock(2, memoryRouteStep()),
+  markIfUnmarkedBlock(),
+  ifBlock("on_hotspot", [deployFoamBlock()]),
   turnLeftBlock(),
-  repeatBlock(2, [move()])
+  repeatBlock(2, memoryRouteStep()),
+  markIfUnmarkedBlock()
 ];
 
 const buildLevelThreeTrainingProgram = (): ProgramBlock[] => {
@@ -975,20 +994,22 @@ const buildLevelThreeTrainingProgram = (): ProgramBlock[] => {
 
   return [
     defineProcedureBlock(sealIfPresent, [
-      ifBlock("on_hotspot", [createBlock("deployFoam")])
+      markIfUnmarkedBlock(),
+      ifBlock("on_hotspot", [deployFoamBlock()])
     ]),
     whileBlock("hotspots_left_gt_0", [
-      repeatBlock(2, [move()]),
+      repeatBlock(2, memoryRouteStep()),
       callProcedureBlock(sealIfPresent),
       turnRightBlock(),
-      repeatBlock(2, [move()]),
+      repeatBlock(2, memoryRouteStep()),
       callProcedureBlock(sealIfPresent),
       turnLeftBlock(),
-      repeatBlock(3, [move()]),
+      repeatBlock(3, memoryRouteStep()),
       callProcedureBlock(sealIfPresent)
     ]),
     turnRightBlock(),
-    repeatBlock(2, [move()])
+    repeatBlock(2, memoryRouteStep()),
+    markIfUnmarkedBlock()
   ];
 };
 
@@ -1007,21 +1028,27 @@ export const buildPracticeProgram = (
 
   return [
     defineProcedureBlock(sealIfPresent, [
-      ifBlock("on_hotspot", [createBlock("deployFoam")])
+      markTileBlock(),
+      ifBlock("on_hotspot", [deployFoamBlock()])
     ]),
     defineProcedureBlock(bumperSweepStep, [
       callProcedureBlock(sealIfPresent),
+      markTileBlock(),
       turnLeftBlock(),
       move(),
+      markTileBlock(),
       ifBlock("bumped_wall", [
         turnRightBlock(),
         move(),
+        markTileBlock(),
         ifBlock("bumped_wall", [
           turnRightBlock(),
           move(),
+          markTileBlock(),
           ifBlock("bumped_wall", [
             turnRightBlock(),
-            move()
+            move(),
+            markTileBlock()
           ])
         ])
       ]),

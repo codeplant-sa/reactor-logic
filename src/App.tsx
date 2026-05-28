@@ -24,6 +24,7 @@ import {
 } from "lucide-react";
 import AiCopilot from "./components/AiCopilot";
 import CodePreview from "./components/CodePreview";
+import FinalBossMiniGame from "./components/FinalBossMiniGame";
 import GameScene, { CameraViewMode } from "./components/GameScene";
 import HUD from "./components/HUD";
 import MiniMap from "./components/MiniMap";
@@ -91,6 +92,7 @@ const RUN_STEP_INTERVAL_MS = 100;
 const TRAINING_COMPLETE_STORAGE_KEY = "reactor-logic.training-complete";
 const TRAINING_DISABLED_STORAGE_KEY = "reactor-logic.training-disabled";
 const HISTORICAL_ARCHIVE_STORAGE_KEY = "reactor-logic.historical-archive";
+const FINAL_BOSS_COMPLETE_STORAGE_KEY = "reactor-logic.final-boss-complete";
 const ACTIVE_MISSION_STORAGE_KEY = "reactor-logic.active-mission";
 const SAVED_PROGRAM_STORAGE_PREFIX = "reactor-logic.saved-program";
 const SAVED_PROGRAM_STORAGE_VERSION = 1;
@@ -101,6 +103,7 @@ const COPILOT_FLOAT_DEFAULT_HEIGHT = 340;
 const COPILOT_FLOAT_MIN_VISIBLE_HEIGHT = 160;
 const PINNED_MINIMAP_STORAGE_KEY = "reactor-logic.pinned-minimap";
 const PINNED_MINIMAP_MARGIN = 10;
+const FINAL_BOSS_FACT_TARGET = 25;
 
 interface CopilotFloatState {
   x: number;
@@ -367,6 +370,22 @@ const writeUnlockedHistoricalFactIds = (factIds: number[]) => {
       HISTORICAL_ARCHIVE_STORAGE_KEY,
       JSON.stringify(sortFactIdsByUnlockOrder(factIds))
     );
+  } catch {
+    // Local storage can be unavailable in private browsing or locked-down embeds.
+  }
+};
+
+const readFinalBossComplete = (): boolean => {
+  try {
+    return window.localStorage.getItem(FINAL_BOSS_COMPLETE_STORAGE_KEY) === "true";
+  } catch {
+    return false;
+  }
+};
+
+const writeFinalBossComplete = () => {
+  try {
+    window.localStorage.setItem(FINAL_BOSS_COMPLETE_STORAGE_KEY, "true");
   } catch {
     // Local storage can be unavailable in private browsing or locked-down embeds.
   }
@@ -1195,6 +1214,10 @@ export default function App() {
   const [activeHistoricalFact, setActiveHistoricalFact] =
     useState<HistoricalFact | null>(null);
   const [showMissionSummary, setShowMissionSummary] = useState(false);
+  const [finalBossComplete, setFinalBossComplete] = useState(
+    readFinalBossComplete
+  );
+  const [finalBossOpen, setFinalBossOpen] = useState(false);
   const [levelTransitionLabel, setLevelTransitionLabel] = useState<string | null>(
     null
   );
@@ -1221,6 +1244,8 @@ export default function App() {
     offsetX: number;
     offsetY: number;
   } | null>(null);
+  const finalBossUnlocked =
+    unlockedHistoricalFactIds.length >= FINAL_BOSS_FACT_TARGET;
 
   const resetRuntime = () => {
     runtimeRef.current = null;
@@ -1277,6 +1302,28 @@ export default function App() {
     },
     []
   );
+
+  const completeFinalBoss = useCallback(() => {
+    writeFinalBossComplete();
+    setFinalBossComplete(true);
+    setShowMissionSummary(false);
+    setGame((previous) =>
+      previous
+        ? {
+            ...previous,
+            executionStatus: "paused",
+            missionLog: [
+              "Radioactive Godzilla contained. Reactor Logic cleared.",
+              ...previous.missionLog
+            ].slice(0, 12)
+          }
+        : previous
+    );
+  }, []);
+
+  const closeFinalBoss = useCallback(() => {
+    setFinalBossOpen(false);
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -1561,6 +1608,35 @@ export default function App() {
     game,
     showHistoricalFact,
     unlockedHistoricalFactIds
+  ]);
+
+  useEffect(() => {
+    if (
+      !game ||
+      !finalBossUnlocked ||
+      finalBossComplete ||
+      activeHistoricalFact ||
+      finalBossOpen
+    ) {
+      return;
+    }
+
+    setFinalBossOpen(true);
+    setShowMissionSummary(false);
+    setCameraViewMode("overhead");
+    setTrayOpen(false);
+    setCopilotOpen(false);
+    setGame((previous) =>
+      previous && previous.executionStatus === "running"
+        ? { ...previous, executionStatus: "paused" }
+        : previous
+    );
+  }, [
+    activeHistoricalFact,
+    finalBossComplete,
+    finalBossOpen,
+    finalBossUnlocked,
+    game?.executionStatus
   ]);
 
   useEffect(() => {
@@ -2416,6 +2492,14 @@ export default function App() {
         <HistoricalRecordModal
           fact={activeHistoricalFact}
           onDismiss={dismissHistoricalFact}
+        />
+      ) : null}
+      {finalBossOpen ? (
+        <FinalBossMiniGame
+          archiveCount={unlockedHistoricalFactIds.length}
+          requiredCount={FINAL_BOSS_FACT_TARGET}
+          onVictory={completeFinalBoss}
+          onClose={closeFinalBoss}
         />
       ) : null}
       <div
