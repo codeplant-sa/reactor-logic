@@ -1,0 +1,28 @@
+.DS_Store
+.vscode/
+
+node_modules/
+dist/
+artifacts/
+.tmp-cjs/
+
+# Local environment and secrets
+.env
+.env.*
+!.env.example
+*.local
+
+# Cloudflare / Wrangler local config and generated state
+.wrangler/
+.cloudflare/
+.dev.vars
+.dev.vars.*
+wrangler.toml
+wrangler.json
+wrangler.jsonc
+cloudflare.toml
+cloudflare.json
+cloudflare.jsonc
+cloudflare-*.toml
+cloudflare-*.json
+worker-configuration.d.ts

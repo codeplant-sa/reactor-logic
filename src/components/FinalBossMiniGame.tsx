@@ -5,6 +5,7 @@ type BossPhase = "briefing" | "playing" | "won" | "lost";
 interface FinalBossMiniGameProps {
   archiveCount: number;
   requiredCount: number;
+  playtest?: boolean;
   onVictory: () => void;
   onClose: () => void;
 }
@@ -84,6 +85,7 @@ const isControlKey = (key: string): boolean =>
 export default function FinalBossMiniGame({
   archiveCount,
   requiredCount,
+  playtest = false,
   onVictory,
   onClose
 }: FinalBossMiniGameProps) {
@@ -369,11 +371,15 @@ export default function FinalBossMiniGame({
         <div className="final-boss-topbar">
           <div>
             <span>Final containment</span>
-            <strong>Radioactive Godzilla breach</strong>
+            <strong>
+              {playtest
+                ? "Radioactive Godzilla playtest"
+                : "Radioactive Godzilla breach"}
+            </strong>
           </div>
-          {phase === "won" ? (
+          {phase === "won" || playtest ? (
             <button type="button" onClick={onClose}>
-              Continue
+              {phase === "won" ? "Continue" : "Close"}
             </button>
           ) : null}
         </div>
@@ -511,12 +517,16 @@ export default function FinalBossMiniGame({
             <div className="final-boss-panel">
               {phase === "briefing" ? (
                 <>
-                  <span>{archiveCount}/{requiredCount} records synchronized</span>
+                  <span>
+                    {playtest
+                      ? "Playtest simulation"
+                      : `${archiveCount}/${requiredCount} records synchronized`}
+                  </span>
                   <h2>Radioactive Godzilla sighted</h2>
                   <p>
-                    The completed archive has exposed the final reactor threat.
-                    Drive through the yard and foam Godzilla's surge before the
-                    last mission report can transmit.
+                    {playtest
+                      ? "Run the final encounter directly without changing archive progress or clearing the campaign."
+                      : "The completed archive has exposed the final reactor threat. Drive through the yard and foam Godzilla's surge before the last mission report can transmit."}
                   </p>
                   <div className="final-boss-controls" aria-hidden>
                     <i>↑</i>
@@ -546,10 +556,11 @@ export default function FinalBossMiniGame({
               {phase === "won" ? (
                 <>
                   <span>Containment complete</span>
-                  <h2>Reactor Logic cleared</h2>
+                  <h2>{playtest ? "Playtest cleared" : "Reactor Logic cleared"}</h2>
                   <p>
-                    Twenty-five records are sealed, the archive is complete, and
-                    radioactive Godzilla has been neutralized.
+                    {playtest
+                      ? "The final boss run is working. Campaign completion was not changed."
+                      : "Twenty-five records are sealed, the archive is complete, and radioactive Godzilla has been neutralized."}
                   </p>
                   <button type="button" onClick={onClose}>
                     Continue

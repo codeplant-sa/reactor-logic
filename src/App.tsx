@@ -33,6 +33,7 @@ import ProgramEditor from "./components/ProgramEditor";
 import Preloader from "./components/Preloader";
 import RobotSelect from "./components/RobotSelect";
 import type { CliCommand } from "./components/CommandTerminal";
+import { getCodeplantClient, type CodeplantClient } from "./lib/codeplant";
 import {
   isBackgroundMusicMuted,
   playIntroMusic,
@@ -80,6 +81,12 @@ import {
   RobotConfig
 } from "./game/types";
 import { getRobotById } from "./game/robots";
+import {
+  CodeplantGameSdkApiError,
+  createCodeplantIdempotencyKey,
+  summarizeAICredits,
+  type CodeplantAICreditSummary
+} from "./sdk";
 
 const GITHUB_REPO_URL = "https://github.com/codeplant-sa/reactor-logic";
 const START_FACING_PREFERENCE: Direction[] = ["east", "south", "north", "west"];
@@ -104,6 +111,8 @@ const COPILOT_FLOAT_MIN_VISIBLE_HEIGHT = 160;
 const PINNED_MINIMAP_STORAGE_KEY = "reactor-logic.pinned-minimap";
 const PINNED_MINIMAP_MARGIN = 10;
 const FINAL_BOSS_FACT_TARGET = 25;
+const CODEPLANT_PROFILE_SYNC_DELAY_MS = 900;
+const CODEPLANT_ROUND_CHECKPOINT_ACTION_INTERVAL = 5;
 
 interface CopilotFloatState {
   x: number;
@@ -126,6 +135,19 @@ interface HistoricalPauseState {
   resumeAfterDismiss: boolean;
 }
 
+interface ActiveCodeplantRound {
+  gameKey: string;
+  status: "starting" | "started" | "ending" | "ended";
+  roundId?: string;
+  promise?: Promise<string | undefined>;
+}
+
+interface CodeplantRoundCheckpoint {
+  gameKey: string;
+  actionsUsed: number;
+  sealedCount: number;
+}
+
 interface StoredMissionDescriptor {
   robotId: string;
   level: number;
@@ -146,6 +168,7 @@ type MissionTrayTabId =
   | "tools";
 
 type ExecutionMode = "program" | "cli";
+type FinalBossMode = "campaign" | "playtest";
 
 interface MissionTrayTab {
   id: MissionTrayTabId;
@@ -383,6 +406,14 @@ const readFinalBossComplete = (): boolean => {
   }
 };
 
+const readTeacherMode = (): boolean => {
+  try {
+    return new URLSearchParams(window.location.search).get("mode") === "teacher";
+  } catch {
+    return false;
+  }
+};
+
 const writeFinalBossComplete = () => {
   try {
     window.localStorage.setItem(FINAL_BOSS_COMPLETE_STORAGE_KEY, "true");
@@ -565,6 +596,74 @@ const writeSavedProgramForState = (state: GameState) => {
 
 const getHistoricalGameKey = (state: GameState): string =>
   `${state.level}:${state.seed}`;
+
+const getCodeplantRoundGameKey = (state: GameState): string =>
+  `${state.robot.id}:${state.level}:${state.seed}`;
+
+const isTerminalExecutionStatus = (
+  status: GameState["executionStatus"]
+): boolean => status === "success" || status === "failed";
+
+const getSealedHotspotCount = (state: GameState): number =>
+  state.hotspots.filter((hotspot) => hotspot.sealed).length;
+
+const getCodeplantRoundState = (state: GameState): Record<string, unknown> => ({
+  level: state.level,
+  seed: state.seed,
+  robotId: state.robot.id,
+  robotCallSign: state.robot.callSign,
+  position: state.position,
+  facing: state.facing,
+  executionStatus: state.executionStatus,
+  actionsUsed: state.actionsUsed,
+  blocksUsed: state.blocksUsed,
+  sealedHotspots: getSealedHotspotCount(state),
+  totalHotspots: state.hotspots.length,
+  foamCharges: state.foamCharges,
+  meltdownTicks: state.meltdownTicks,
+  meltdownLimit: state.meltdownLimit,
+  radiationReduced: Math.round(state.radiationReduced),
+  failureReason: state.failureReason,
+  score: state.score
+    ? {
+        totalScore: state.score.totalScore,
+        stars: state.score.stars
+      }
+    : undefined
+});
+
+const buildCodeplantAchievements = ({
+  trainingComplete,
+  finalBossComplete,
+  unlockedHistoricalFactIds
+}: {
+  trainingComplete: boolean;
+  finalBossComplete: boolean;
+  unlockedHistoricalFactIds: number[];
+}): string[] => {
+  const achievements = new Set<string>();
+
+  if (trainingComplete) achievements.add("training-complete");
+  if (finalBossComplete) achievements.add("final-boss-complete");
+  if (unlockedHistoricalFactIds.length >= FINAL_BOSS_FACT_TARGET) {
+    achievements.add("historical-archive-complete");
+  }
+  unlockedHistoricalFactIds.forEach((factId) =>
+    achievements.add(`historical-record-${factId}`)
+  );
+
+  return [...achievements];
+};
+
+const formatAiTokenCount = (tokens: number): string => {
+  if (tokens >= 1_000_000) {
+    return `${(tokens / 1_000_000).toFixed(1)}M`;
+  }
+  if (tokens >= 1_000) {
+    return `${Math.round(tokens / 100) / 10}k`;
+  }
+  return `${tokens}`;
+};
 
 const getSealedHotspotIds = (state: GameState): Set<string> =>
   new Set(
@@ -1175,6 +1274,7 @@ function CodePlantCorner() {
 }
 
 export default function App() {
+  const [teacherMode] = useState(readTeacherMode);
   const [initialMission] = useState<RestoredMission | null>(
     createRestoredActiveMission
   );
@@ -1217,13 +1317,20 @@ export default function App() {
   const [finalBossComplete, setFinalBossComplete] = useState(
     readFinalBossComplete
   );
-  const [finalBossOpen, setFinalBossOpen] = useState(false);
+  const [finalBossMode, setFinalBossMode] = useState<FinalBossMode | null>(null);
   const [levelTransitionLabel, setLevelTransitionLabel] = useState<string | null>(
     null
   );
   const [mapPinned, setMapPinned] = useState(true);
   const [cameraViewMode, setCameraViewMode] = useState<CameraViewMode>("robot");
   const [musicMuted, setMusicMuted] = useState(isBackgroundMusicMuted());
+  const [aiCreditSummary, setAiCreditSummary] =
+    useState<CodeplantAICreditSummary | null>(null);
+  const codeplantClientRef = useRef<CodeplantClient | null>(null);
+  const codeplantRoundRef = useRef<ActiveCodeplantRound | null>(null);
+  const codeplantHighScoreRef = useRef<number | undefined>();
+  const codeplantProfileSyncTimerRef = useRef<number | null>(null);
+  const codeplantCheckpointRef = useRef<CodeplantRoundCheckpoint | null>(null);
   const runtimeRef = useRef<ExecutionRuntime | null>(null);
   const cliQueueRef = useRef<ProgramBlock[]>([]);
   const executionModeRef = useRef<ExecutionMode | null>(null);
@@ -1247,6 +1354,296 @@ export default function App() {
   const finalBossUnlocked =
     unlockedHistoricalFactIds.length >= FINAL_BOSS_FACT_TARGET;
 
+  const getCodeplant = useCallback(async (): Promise<CodeplantClient> => {
+    if (codeplantClientRef.current) {
+      return codeplantClientRef.current;
+    }
+
+    const client = await getCodeplantClient();
+    codeplantClientRef.current = client;
+    return client;
+  }, []);
+
+  const updateCodeplantCredits = useCallback(
+    (aiCredits: Parameters<typeof summarizeAICredits>[0]) => {
+      setAiCreditSummary(summarizeAICredits(aiCredits));
+    },
+    []
+  );
+
+  const buildCodeplantProfileState = useCallback(
+    (state: GameState | null = game): Record<string, unknown> => ({
+      version: 1,
+      trainingComplete,
+      trainingDisabled,
+      finalBossComplete,
+      unlockedHistoricalFactIds,
+      activeMission: state
+        ? {
+            ...getMissionDescriptor(state),
+            executionStatus: state.executionStatus,
+            program: state.program,
+            score: state.score?.totalScore
+          }
+        : null
+    }),
+    [
+      finalBossComplete,
+      game,
+      trainingComplete,
+      trainingDisabled,
+      unlockedHistoricalFactIds
+    ]
+  );
+
+  const syncCodeplantGameProfile = useCallback(
+    async (state: GameState | null = game) => {
+      const client = await getCodeplant();
+      if (!client.getAuthToken()) {
+        return;
+      }
+
+      const score =
+        state?.executionStatus === "success"
+          ? (state.score ?? calculateScore(state)).totalScore
+          : undefined;
+      const currentHighScore = codeplantHighScoreRef.current ?? 0;
+      const highScore =
+        score !== undefined && score > currentHighScore ? score : undefined;
+      const response = await client.sdk.updateGameProfile({
+        state: buildCodeplantProfileState(state),
+        metadata: {
+          lastLevel: state?.level,
+          lastSeed: state?.seed,
+          lastRobotId: state?.robot.id,
+          historicalRecordsUnlocked: unlockedHistoricalFactIds.length
+        },
+        achievements: buildCodeplantAchievements({
+          trainingComplete,
+          finalBossComplete,
+          unlockedHistoricalFactIds
+        }),
+        highScore
+      });
+
+      if (response.game?.highScore !== undefined) {
+        codeplantHighScoreRef.current = response.game.highScore;
+      }
+      updateCodeplantCredits(response.aiCredits);
+    },
+    [
+      buildCodeplantProfileState,
+      finalBossComplete,
+      game,
+      getCodeplant,
+      trainingComplete,
+      unlockedHistoricalFactIds,
+      updateCodeplantCredits
+    ]
+  );
+
+  const startCodeplantRound = useCallback(
+    (state: GameState, trigger: string): Promise<string | undefined> => {
+      const gameKey = getCodeplantRoundGameKey(state);
+      const activeRound = codeplantRoundRef.current;
+      if (
+        activeRound &&
+        activeRound.gameKey === gameKey &&
+        activeRound.status !== "ended"
+      ) {
+        return activeRound.promise ?? Promise.resolve(activeRound.roundId);
+      }
+
+      const promise = (async () => {
+        try {
+          const client = await getCodeplant();
+          if (!client.getAuthToken()) {
+            codeplantRoundRef.current = {
+              gameKey,
+              status: "started",
+              promise: Promise.resolve(undefined)
+            };
+            return undefined;
+          }
+
+          const response = await client.sdk.startRound({
+            metadata: {
+              level: state.level,
+              seed: state.seed,
+              robotId: state.robot.id,
+              trigger
+            },
+            state: getCodeplantRoundState(state)
+          });
+          const current = codeplantRoundRef.current;
+          if (current?.gameKey === gameKey) {
+            current.roundId = response.round.id;
+            current.status = "started";
+          }
+          updateCodeplantCredits(response.aiCredits);
+          return response.round.id;
+        } catch (error) {
+          console.warn("Codeplant startRound failed", error);
+          const current = codeplantRoundRef.current;
+          if (current?.gameKey === gameKey) {
+            current.status = "started";
+          }
+          return undefined;
+        }
+      })();
+
+      codeplantRoundRef.current = {
+        gameKey,
+        status: "starting",
+        promise
+      };
+      return promise;
+    },
+    [getCodeplant, updateCodeplantCredits]
+  );
+
+  const checkpointCodeplantRound = useCallback(
+    (state: GameState) => {
+      const gameKey = getCodeplantRoundGameKey(state);
+      const activeRound = codeplantRoundRef.current;
+      if (
+        !activeRound ||
+        activeRound.gameKey !== gameKey ||
+        activeRound.status === "ending" ||
+        activeRound.status === "ended"
+      ) {
+        return;
+      }
+
+      void (async () => {
+        try {
+          const roundId = activeRound.roundId ?? (await activeRound.promise);
+          if (!roundId) return;
+
+          const client = await getCodeplant();
+          if (!client.getAuthToken()) return;
+
+          const response = await client.sdk.updateRound(roundId, {
+            state: getCodeplantRoundState(state)
+          });
+          updateCodeplantCredits(response.aiCredits);
+        } catch (error) {
+          console.warn("Codeplant updateRound checkpoint failed", error);
+        }
+      })();
+    },
+    [getCodeplant, updateCodeplantCredits]
+  );
+
+  const finishCodeplantRound = useCallback(
+    (state: GameState) => {
+      const gameKey = getCodeplantRoundGameKey(state);
+      const activeRound = codeplantRoundRef.current;
+      if (
+        !activeRound ||
+        activeRound.gameKey !== gameKey ||
+        activeRound.status === "ending" ||
+        activeRound.status === "ended"
+      ) {
+        return;
+      }
+
+      activeRound.status = "ending";
+      void (async () => {
+        try {
+          const roundId = activeRound.roundId ?? (await activeRound.promise);
+          if (!roundId) {
+            activeRound.status = "ended";
+            return;
+          }
+
+          const client = await getCodeplant();
+          if (!client.getAuthToken()) {
+            activeRound.status = "ended";
+            return;
+          }
+
+          const score = state.score ?? calculateScore(state);
+          const input = {
+            score: score.totalScore,
+            result:
+              state.executionStatus === "success"
+                ? "success"
+                : state.failureReason ?? "failed",
+            metadata: {
+              level: state.level,
+              seed: state.seed,
+              robotId: state.robot.id,
+              stars: score.stars
+            },
+            state: getCodeplantRoundState(state)
+          };
+          const response =
+            state.executionStatus === "success"
+              ? await client.sdk.finishRound(roundId, input)
+              : await client.sdk.failRound(roundId, input);
+          updateCodeplantCredits(response.aiCredits);
+          activeRound.status = "ended";
+          await syncCodeplantGameProfile(state);
+        } catch (error) {
+          activeRound.status = "ended";
+          console.warn("Codeplant finishRound failed", error);
+        }
+      })();
+    },
+    [getCodeplant, syncCodeplantGameProfile, updateCodeplantCredits]
+  );
+
+  const abandonCodeplantRound = useCallback(
+    (state: GameState | null, reason: string) => {
+      if (!state) return;
+
+      const gameKey = getCodeplantRoundGameKey(state);
+      const activeRound = codeplantRoundRef.current;
+      if (
+        !activeRound ||
+        activeRound.gameKey !== gameKey ||
+        activeRound.status === "ending" ||
+        activeRound.status === "ended"
+      ) {
+        return;
+      }
+
+      activeRound.status = "ending";
+      void (async () => {
+        try {
+          const roundId = activeRound.roundId ?? (await activeRound.promise);
+          if (!roundId) {
+            activeRound.status = "ended";
+            return;
+          }
+
+          const client = await getCodeplant();
+          if (!client.getAuthToken()) {
+            activeRound.status = "ended";
+            return;
+          }
+
+          const response = await client.sdk.abandonRound(roundId, {
+            result: reason,
+            metadata: {
+              level: state.level,
+              seed: state.seed,
+              robotId: state.robot.id
+            },
+            state: getCodeplantRoundState(state)
+          });
+          updateCodeplantCredits(response.aiCredits);
+        } catch (error) {
+          console.warn("Codeplant abandonRound failed", error);
+        } finally {
+          activeRound.status = "ended";
+        }
+      })();
+    },
+    [getCodeplant, updateCodeplantCredits]
+  );
+
   const resetRuntime = () => {
     runtimeRef.current = null;
     cliQueueRef.current = [];
@@ -1264,6 +1661,80 @@ export default function App() {
     historicalPauseRef.current = null;
     setActiveHistoricalFact(null);
   };
+
+  useEffect(() => {
+    let active = true;
+    let unsubscribe: (() => void) | undefined;
+
+    void getCodeplant()
+      .then(async (client) => {
+        if (!active) return;
+
+        unsubscribe = client.sdk.onProfileChange((event) => {
+          if (!active) return;
+          updateCodeplantCredits(event.aiCredits);
+          if ("game" in event && event.game?.highScore !== undefined) {
+            codeplantHighScoreRef.current = event.game.highScore;
+          }
+        });
+
+        if (!client.getAuthToken()) {
+          return;
+        }
+
+        const response = await client.sdk.getGameProfile();
+        if (!active) return;
+
+        updateCodeplantCredits(response.aiCredits);
+        if (response.game?.highScore !== undefined) {
+          codeplantHighScoreRef.current = response.game.highScore;
+        }
+
+        const profileState = response.game?.state;
+        if (!isRecord(profileState)) {
+          return;
+        }
+
+        if (profileState.trainingComplete === true) {
+          writeTrainingComplete();
+          setTrainingComplete(true);
+        }
+
+        if (typeof profileState.trainingDisabled === "boolean") {
+          writeTrainingDisabled(profileState.trainingDisabled);
+          setTrainingDisabled(profileState.trainingDisabled);
+        }
+
+        if (profileState.finalBossComplete === true) {
+          writeFinalBossComplete();
+          setFinalBossComplete(true);
+        }
+
+        if (Array.isArray(profileState.unlockedHistoricalFactIds)) {
+          const profileFactIds = profileState.unlockedHistoricalFactIds.filter(
+            (factId): factId is number =>
+              typeof factId === "number" && Number.isInteger(factId)
+          );
+          if (profileFactIds.length > 0) {
+            setUnlockedHistoricalFactIds((previous) => {
+              const merged = sortFactIdsByUnlockOrder([
+                ...new Set([...previous, ...profileFactIds])
+              ]);
+              writeUnlockedHistoricalFactIds(merged);
+              return merged;
+            });
+          }
+        }
+      })
+      .catch((error) => {
+        console.warn("Codeplant profile hydration failed", error);
+      });
+
+    return () => {
+      active = false;
+      unsubscribe?.();
+    };
+  }, [getCodeplant, updateCodeplantCredits]);
 
   const skipTrainingLevels = trainingComplete || trainingDisabled;
 
@@ -1304,9 +1775,25 @@ export default function App() {
   );
 
   const completeFinalBoss = useCallback(() => {
+    setShowMissionSummary(false);
+    if (finalBossMode === "playtest") {
+      setGame((previous) =>
+        previous
+          ? {
+              ...previous,
+              executionStatus: "paused",
+              missionLog: [
+                "Final boss playtest cleared.",
+                ...previous.missionLog
+              ].slice(0, 12)
+            }
+          : previous
+      );
+      return;
+    }
+
     writeFinalBossComplete();
     setFinalBossComplete(true);
-    setShowMissionSummary(false);
     setGame((previous) =>
       previous
         ? {
@@ -1319,11 +1806,26 @@ export default function App() {
           }
         : previous
     );
-  }, []);
+  }, [finalBossMode]);
 
   const closeFinalBoss = useCallback(() => {
-    setFinalBossOpen(false);
+    setFinalBossMode(null);
   }, []);
+
+  const openFinalBossPlaytest = useCallback(() => {
+    if (!teacherMode) return;
+
+    setFinalBossMode("playtest");
+    setShowMissionSummary(false);
+    setCameraViewMode("overhead");
+    setTrayOpen(false);
+    setCopilotOpen(false);
+    setGame((previous) =>
+      previous && previous.executionStatus === "running"
+        ? { ...previous, executionStatus: "paused" }
+        : previous
+    );
+  }, [teacherMode]);
 
   useEffect(() => {
     let active = true;
@@ -1354,16 +1856,102 @@ export default function App() {
   useEffect(
     () => () => {
       clearLevelTransitionTimer();
+      if (codeplantProfileSyncTimerRef.current !== null) {
+        window.clearTimeout(codeplantProfileSyncTimerRef.current);
+        codeplantProfileSyncTimerRef.current = null;
+      }
     },
     []
   );
+
+  useEffect(() => {
+    if (codeplantProfileSyncTimerRef.current !== null) {
+      window.clearTimeout(codeplantProfileSyncTimerRef.current);
+    }
+
+    codeplantProfileSyncTimerRef.current = window.setTimeout(() => {
+      codeplantProfileSyncTimerRef.current = null;
+      void syncCodeplantGameProfile().catch((error) => {
+        console.warn("Codeplant updateGameProfile failed", error);
+      });
+    }, CODEPLANT_PROFILE_SYNC_DELAY_MS);
+
+    return () => {
+      if (codeplantProfileSyncTimerRef.current !== null) {
+        window.clearTimeout(codeplantProfileSyncTimerRef.current);
+        codeplantProfileSyncTimerRef.current = null;
+      }
+    };
+  }, [
+    finalBossComplete,
+    game?.executionStatus,
+    game?.level,
+    game?.program,
+    game?.robot.id,
+    game?.seed,
+    syncCodeplantGameProfile,
+    trainingComplete,
+    trainingDisabled,
+    unlockedHistoricalFactIds
+  ]);
 
   useEffect(() => {
     if (!game) return;
     writeSavedProgramForState(game);
   }, [game?.program, game?.robot.id, game?.level, game?.seed]);
 
+  useEffect(() => {
+    if (!game) {
+      codeplantCheckpointRef.current = null;
+      return;
+    }
+
+    if (isTerminalExecutionStatus(game.executionStatus)) {
+      finishCodeplantRound(game);
+      return;
+    }
+
+    if (game.executionStatus === "idle" || game.actionsUsed <= 0) {
+      return;
+    }
+
+    const gameKey = getCodeplantRoundGameKey(game);
+    const sealedCount = getSealedHotspotCount(game);
+    const previousCheckpoint = codeplantCheckpointRef.current;
+    const shouldCheckpoint =
+      !previousCheckpoint ||
+      previousCheckpoint.gameKey !== gameKey ||
+      sealedCount !== previousCheckpoint.sealedCount ||
+      game.actionsUsed - previousCheckpoint.actionsUsed >=
+        CODEPLANT_ROUND_CHECKPOINT_ACTION_INTERVAL;
+
+    if (!shouldCheckpoint) {
+      return;
+    }
+
+    codeplantCheckpointRef.current = {
+      gameKey,
+      actionsUsed: game.actionsUsed,
+      sealedCount
+    };
+    checkpointCodeplantRound(game);
+  }, [
+    checkpointCodeplantRound,
+    finishCodeplantRound,
+    game?.actionsUsed,
+    game?.executionStatus,
+    game?.foamCharges,
+    game?.level,
+    game?.radiationReduced,
+    game?.robot.id,
+    game?.seed,
+    game?.hotspots
+  ]);
+
   const beginMission = (robot: RobotConfig, nextLevel = level, seed?: string) => {
+    if (game && !isTerminalExecutionStatus(game.executionStatus)) {
+      abandonCodeplantRound(game, "mission-replaced");
+    }
     clearLevelTransitionTimer();
     clearHistoricalRecordOverlay();
     setLevelTransitionLabel(null);
@@ -1402,6 +1990,13 @@ export default function App() {
   };
 
   const executeStep = useCallback((nextStatus: GameState["executionStatus"]) => {
+    if (game && !isTerminalExecutionStatus(game.executionStatus)) {
+      void startCodeplantRound(
+        game,
+        nextStatus === "running" ? "run-step" : "manual-step"
+      );
+    }
+
     const queuedCliBlock = cliQueueRef.current[0];
     const shouldExecuteCli =
       Boolean(queuedCliBlock) ||
@@ -1498,7 +2093,13 @@ export default function App() {
       }
       return nextState;
     });
-  }, [game?.executionStatus]);
+  }, [
+    game?.executionStatus,
+    game?.level,
+    game?.robot.id,
+    game?.seed,
+    startCodeplantRound
+  ]);
 
   useEffect(() => {
     if (game?.executionStatus !== "running") {
@@ -1616,12 +2217,12 @@ export default function App() {
       !finalBossUnlocked ||
       finalBossComplete ||
       activeHistoricalFact ||
-      finalBossOpen
+      finalBossMode
     ) {
       return;
     }
 
-    setFinalBossOpen(true);
+    setFinalBossMode("campaign");
     setShowMissionSummary(false);
     setCameraViewMode("overhead");
     setTrayOpen(false);
@@ -1634,7 +2235,7 @@ export default function App() {
   }, [
     activeHistoricalFact,
     finalBossComplete,
-    finalBossOpen,
+    finalBossMode,
     finalBossUnlocked,
     game?.executionStatus
   ]);
@@ -1702,6 +2303,7 @@ export default function App() {
     resetRuntime();
     cliQueueRef.current = createCliExecutionBlocks(commands);
     executionModeRef.current = "cli";
+    void startCodeplantRound(game, "cli");
     setGame((previous) =>
       previous
         ? {
@@ -1718,6 +2320,9 @@ export default function App() {
 
   const resetRobot = (programOverride?: ProgramBlock[]) => {
     if (!game) return;
+    if (!isTerminalExecutionStatus(game.executionStatus)) {
+      abandonCodeplantRound(game, "robot-reset");
+    }
     clearLevelTransitionTimer();
     clearHistoricalRecordOverlay();
     setLevelTransitionLabel(null);
@@ -1731,6 +2336,9 @@ export default function App() {
 
   const resetLevel = () => {
     if (!game) return;
+    if (!isTerminalExecutionStatus(game.executionStatus)) {
+      abandonCodeplantRound(game, "level-reset");
+    }
     clearLevelTransitionTimer();
     clearHistoricalRecordOverlay();
     setLevelTransitionLabel(null);
@@ -1742,6 +2350,9 @@ export default function App() {
   };
 
   const quitMission = () => {
+    if (game && !isTerminalExecutionStatus(game.executionStatus)) {
+      abandonCodeplantRound(game, "mission-quit");
+    }
     clearLevelTransitionTimer();
     clearHistoricalRecordOverlay();
     clearActiveMissionDescriptor();
@@ -1769,6 +2380,9 @@ export default function App() {
       skipTrainingLevels && level < FIRST_GENERATED_LEVEL
         ? FIRST_GENERATED_LEVEL
         : level + 1;
+    if (game && !isTerminalExecutionStatus(game.executionStatus)) {
+      abandonCodeplantRound(game, "new-level");
+    }
     resetRuntime();
     clearHistoricalRecordOverlay();
     setShowMissionSummary(false);
@@ -1835,6 +2449,11 @@ export default function App() {
         throw new Error("No active mission.");
       }
 
+      if (aiCreditSummary && aiCreditSummary.remainingTokens <= 0) {
+        throw new Error("Out of AI credits.");
+      }
+
+      const aiUsageEventKey = createCodeplantIdempotencyKey("copilot");
       const response = await fetch("/api/copilot", {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -1859,9 +2478,48 @@ export default function App() {
         );
       }
 
-      return payload as CopilotResponse;
+      const copilotResponse = payload as CopilotResponse;
+      if (copilotResponse.aiUsage) {
+        try {
+          const client = await getCodeplant();
+          if (client.getAuthToken()) {
+            const activeRound = codeplantRoundRef.current;
+            const roundId =
+              activeRound?.gameKey === getCodeplantRoundGameKey(game)
+                ? activeRound.roundId ?? (await activeRound.promise)
+                : undefined;
+            const usageResponse = await client.sdk.recordAIUsage(
+              {
+                roundId,
+                operation: `copilot:${mode}`,
+                model: copilotResponse.aiUsage.model,
+                usage: copilotResponse.aiUsage,
+                metadata: {
+                  mode,
+                  level: game.level,
+                  seed: game.seed,
+                  robotId: game.robot.id,
+                  questionAsked: Boolean(question?.trim())
+                }
+              },
+              { idempotencyKey: aiUsageEventKey }
+            );
+            updateCodeplantCredits(usageResponse.aiCredits);
+          }
+        } catch (error) {
+          if (
+            error instanceof CodeplantGameSdkApiError &&
+            error.status === 402
+          ) {
+            throw new Error("Out of AI credits.");
+          }
+          console.warn("Codeplant AI usage tracking failed", error);
+        }
+      }
+
+      return copilotResponse;
     },
-    [game]
+    [aiCreditSummary, game, getCodeplant, updateCodeplantCredits]
   );
 
   const updateCopilotPinned = useCallback((pinned: boolean) => {
@@ -2116,6 +2774,10 @@ export default function App() {
 
   const runProgram = () => {
     if (!game || !canRun || game.executionStatus === "running") return;
+    void startCodeplantRound(
+      game,
+      cliQueueRef.current.length > 0 ? "cli-run" : "program-run"
+    );
     if (cliQueueRef.current.length > 0) {
       executionModeRef.current = "cli";
       setGame((previous) =>
@@ -2224,6 +2886,18 @@ export default function App() {
                 New level
               </button>
             </div>
+            {teacherMode ? (
+              <div className="final-boss-playtest-card">
+                <div>
+                  <span>Final boss</span>
+                  <strong>Radioactive Godzilla</strong>
+                </div>
+                <button type="button" onClick={openFinalBossPlaytest}>
+                  <Activity size={15} />
+                  Playtest final boss
+                </button>
+              </div>
+            ) : null}
             <label className="training-skip-setting tray-setting">
               <input
                 type="checkbox"
@@ -2460,8 +3134,16 @@ export default function App() {
         aria-hidden={!copilotOpen}
       >
         <AiCopilot
-          disabled={game.executionStatus === "running"}
+          disabled={
+            game.executionStatus === "running" ||
+            aiCreditSummary?.remainingTokens === 0
+          }
           pinned={copilotFloat.pinned}
+          statusLabel={
+            aiCreditSummary
+              ? `${formatAiTokenCount(aiCreditSummary.remainingTokens)} AI tokens`
+              : undefined
+          }
           onPinnedChange={updateCopilotPinned}
           onAsk={askCopilot}
           onClose={() => setCopilotOpen(false)}
@@ -2494,10 +3176,15 @@ export default function App() {
           onDismiss={dismissHistoricalFact}
         />
       ) : null}
-      {finalBossOpen ? (
+      {finalBossMode ? (
         <FinalBossMiniGame
-          archiveCount={unlockedHistoricalFactIds.length}
+          archiveCount={
+            finalBossMode === "playtest"
+              ? FINAL_BOSS_FACT_TARGET
+              : unlockedHistoricalFactIds.length
+          }
           requiredCount={FINAL_BOSS_FACT_TARGET}
+          playtest={finalBossMode === "playtest"}
           onVictory={completeFinalBoss}
           onClose={closeFinalBoss}
         />

@@ -466,6 +466,107 @@ const normalizeResponse = (value: unknown): CopilotResponse => {
 const parseAiResponse = (result: unknown): CopilotResponse =>
   normalizeResponse(extractAiPayload(result));
 
+const tokenNumber = (
+  source: Record<string, unknown>,
+  keys: string[]
+): number | undefined => {
+  for (const key of keys) {
+    const value = source[key];
+    if (typeof value === "number" && Number.isFinite(value)) {
+      return Math.max(0, Math.round(value));
+    }
+  }
+
+  return undefined;
+};
+
+const normalizeAiUsage = (
+  source: Record<string, unknown>,
+  model = MODEL
+): CopilotResponse["aiUsage"] | undefined => {
+  const inputTokens =
+    tokenNumber(source, [
+      "inputTokens",
+      "input_tokens",
+      "promptTokens",
+      "prompt_tokens"
+    ]) ?? 0;
+  const outputTokens =
+    tokenNumber(source, [
+      "outputTokens",
+      "output_tokens",
+      "completionTokens",
+      "completion_tokens"
+    ]) ?? 0;
+  const totalTokens = Math.max(
+    tokenNumber(source, ["totalTokens", "total_tokens", "tokens"]) ?? 0,
+    inputTokens + outputTokens
+  );
+
+  if (totalTokens <= 0) {
+    return undefined;
+  }
+
+  return {
+    model,
+    inputTokens,
+    outputTokens,
+    totalTokens,
+    cachedTokens: tokenNumber(source, ["cachedTokens", "cached_tokens"]),
+    reasoningTokens: tokenNumber(source, [
+      "reasoningTokens",
+      "reasoning_tokens"
+    ])
+  };
+};
+
+const extractAiUsage = (
+  result: unknown
+): CopilotResponse["aiUsage"] | undefined => {
+  if (!isRecord(result)) {
+    return undefined;
+  }
+
+  const model = typeof result.model === "string" ? result.model : MODEL;
+  const candidates: unknown[] = [
+    result.usage,
+    result.token_usage,
+    result.result,
+    result.response,
+    result
+  ];
+
+  while (candidates.length > 0) {
+    const candidate = candidates.shift();
+    if (!isRecord(candidate)) {
+      continue;
+    }
+
+    const directUsage = isRecord(candidate.usage)
+      ? normalizeAiUsage(candidate.usage, model)
+      : undefined;
+    if (directUsage) {
+      return directUsage;
+    }
+
+    const usage = normalizeAiUsage(candidate, model);
+    if (usage) {
+      return usage;
+    }
+
+    const nested = [
+      candidate.result,
+      candidate.response,
+      candidate.output,
+      candidate.meta,
+      candidate.metadata
+    ];
+    candidates.push(...nested);
+  }
+
+  return undefined;
+};
+
 const formatPosition = (position: { x: number; y: number }): string =>
   `(${position.x}, ${position.y})`;
 
@@ -648,8 +749,12 @@ export const onRequestPost = async (context: PagesContext): Promise<Response> =>
     }
 
     const result = await runCopilotModel(context.env.AI, copilotRequest);
+    const parsedResponse = parseAiResponse(result);
+    const aiUsage = extractAiUsage(result);
 
-    return jsonResponse(parseAiResponse(result));
+    return jsonResponse(
+      aiUsage ? { ...parsedResponse, aiUsage } : parsedResponse
+    );
   } catch (error) {
     if (error instanceof RequestError) {
       return jsonResponse({ error: error.message }, error.status);

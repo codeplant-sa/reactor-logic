@@ -51,7 +51,7 @@ After level 3, the game stores training completion in `localStorage` and starts 
 - **Run / Step / Pause**: Execute the full program, debug one instruction at a time, or pause a running routine.
 - **Robot camera / Overhead**: Toggle between the first-person robot view and an overhead maze view.
 - **Pinned map**: Keep the minimap visible while programming.
-- **Mission tray**: Open briefing notes, historical archive progress, Sora sensor hints, pseudocode, seed controls, reset tools, and training skip options.
+- **Mission tray**: Open briefing notes, historical archive progress, Sora sensor hints, pseudocode, seed controls, reset tools, and training skip options. Teacher mode (`?mode=teacher`) also exposes a final-boss playtest button in Tools.
 - **AI Copilot**: In Cloudflare Pages preview/deploy, ask for hints, reviews, next steps, route explanations, or solutions based on the current maze snapshot.
 
 ## Control Modules

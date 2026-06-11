@@ -120,4 +120,12 @@ export interface CopilotResponse {
   nextSteps: string[];
   codeGuidance: string[];
   suggestedBlocks: string[];
+  aiUsage?: {
+    model: string;
+    inputTokens: number;
+    outputTokens: number;
+    totalTokens: number;
+    cachedTokens?: number;
+    reasoningTokens?: number;
+  };
 }

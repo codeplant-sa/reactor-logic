@@ -16,6 +16,7 @@ import type {
 interface AiCopilotProps {
   disabled?: boolean;
   pinned?: boolean;
+  statusLabel?: string;
   dragHandleProps?: React.HTMLAttributes<HTMLDivElement>;
   onPinnedChange?: (pinned: boolean) => void;
   onClose?: () => void;
@@ -143,6 +144,7 @@ function CopilotResponseBody({
 export default function AiCopilot({
   disabled,
   pinned = false,
+  statusLabel,
   dragHandleProps,
   onAsk,
   onClose,
@@ -241,7 +243,7 @@ export default function AiCopilot({
           </span>
         </div>
         <div className="copilot-heading-actions">
-          <small>Gemma 4 26B</small>
+          <small>{statusLabel ?? "Gemma 4 26B"}</small>
           {onPinnedChange ? (
             <button
               type="button"
