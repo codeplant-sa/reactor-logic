@@ -10,9 +10,10 @@ export const calculateScore = (state: GameState): ScoreResult => {
     0,
     1.4
   );
-  const blockEfficiency = clamp(18 / Math.max(1, state.blocksUsed), 0, 1.2);
+  const blockEfficiency = clamp(state.maze.parBlocks / Math.max(1, state.blocksUsed), 0, 1.2);
   const sealedCount = state.hotspots.filter((hotspot) => hotspot.sealed).length;
-  const foamMistakes = Math.max(0, state.maze.initialFoam - state.foamCharges - sealedCount);
+  const startingFoam = state.maze.initialFoam + state.robot.extraFoamCharges;
+  const foamMistakes = Math.max(0, startingFoam - state.foamCharges - sealedCount);
 
   const mission = success ? 600 : 0;
   const radiation = Math.round(state.radiationReduced * 4);
@@ -28,18 +29,14 @@ export const calculateScore = (state: GameState): ScoreResult => {
 
   const subtotal = mission + radiation + time + actions + blocks + foamUse;
   const totalScore = Math.round(subtotal * state.robot.scoreMultiplier);
-  const stars = success
-    ? clamp(
-        1 +
-          Math.floor(
-            actionEfficiency * 1.5 +
-              blockEfficiency +
-              (state.meltdownTicks > 0 ? 1 : 0)
-          ),
-        1,
-        5
-      )
-    : 0;
+  // One star for extraction and one for each independently achievable goal.
+  const goals = [
+    state.actionsUsed <= state.maze.parActions,
+    state.blocksUsed <= state.maze.parBlocks,
+    timeRatio >= 0.2,
+    foamMistakes === 0
+  ];
+  const stars = success ? 1 + goals.filter(Boolean).length : 0;
 
   return {
     success,

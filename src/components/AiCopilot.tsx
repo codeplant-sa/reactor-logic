@@ -14,6 +14,7 @@ import type {
 } from "../game/copilot";
 
 interface AiCopilotProps {
+  open?: boolean;
   disabled?: boolean;
   pinned?: boolean;
   statusLabel?: string;
@@ -35,14 +36,13 @@ interface CopilotTurn {
 const modeOptions: Array<{ value: CopilotMode; label: string }> = [
   { value: "hint", label: "Hint" },
   { value: "review", label: "Review" },
-  { value: "shortest_path", label: "Shortest route" },
+  { value: "shortest_path", label: "Least-cost route" },
   { value: "solve", label: "Solve" },
   { value: "next_step", label: "Next step" },
   { value: "explain", label: "Explain" }
 ];
 
 const COPILOT_MODE_STORAGE_KEY = "reactor-logic.copilot-mode";
-const COPILOT_QUESTION_STORAGE_KEY = "reactor-logic.copilot-question";
 
 const isCopilotMode = (value: unknown): value is CopilotMode =>
   modeOptions.some((option) => option.value === value);
@@ -59,22 +59,6 @@ const readStoredCopilotMode = (): CopilotMode => {
 const writeStoredCopilotMode = (mode: CopilotMode) => {
   try {
     window.localStorage.setItem(COPILOT_MODE_STORAGE_KEY, mode);
-  } catch {
-    // Local storage can be unavailable in private browsing or locked-down embeds.
-  }
-};
-
-const readStoredCopilotQuestion = (): string => {
-  try {
-    return window.localStorage.getItem(COPILOT_QUESTION_STORAGE_KEY) ?? "";
-  } catch {
-    return "";
-  }
-};
-
-const writeStoredCopilotQuestion = (question: string) => {
-  try {
-    window.localStorage.setItem(COPILOT_QUESTION_STORAGE_KEY, question);
   } catch {
     // Local storage can be unavailable in private browsing or locked-down embeds.
   }
@@ -142,6 +126,7 @@ function CopilotResponseBody({
 }
 
 export default function AiCopilot({
+  open = true,
   disabled,
   pinned = false,
   statusLabel,
@@ -151,10 +136,30 @@ export default function AiCopilot({
   onPinnedChange
 }: AiCopilotProps) {
   const [mode, setMode] = useState<CopilotMode>(readStoredCopilotMode);
-  const [question, setQuestion] = useState(readStoredCopilotQuestion);
+  const [question, setQuestion] = useState("");
   const [turns, setTurns] = useState<CopilotTurn[]>([]);
   const [loading, setLoading] = useState(false);
   const threadRef = useRef<HTMLDivElement | null>(null);
+  const modeRef = useRef<HTMLSelectElement | null>(null);
+  const routeOnly = mode === "solve" || mode === "shortest_path";
+
+  useEffect(() => {
+    try {
+      // Remove any draft left by previous versions on shared devices.
+      window.localStorage.removeItem("reactor-logic.copilot-question");
+    } catch {
+      // Storage may be unavailable in embeds.
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    const trigger = document.activeElement;
+    modeRef.current?.focus({ preventScroll: true });
+    return () => {
+      if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus({ preventScroll: true });
+    };
+  }, [open]);
 
   const {
     className: dragHandleClassName,
@@ -174,27 +179,24 @@ export default function AiCopilot({
 
   useEffect(() => {
     const thread = threadRef.current;
-    if (thread) {
-      thread.scrollTop = thread.scrollHeight;
+    const latest = thread?.lastElementChild;
+    if (thread && latest) {
+      // Keep the start of long explanations and solutions visible.
+      thread.scrollTop += latest.getBoundingClientRect().top - thread.getBoundingClientRect().top;
     }
-  }, [turns]);
+  }, [turns, open]);
 
   const updateMode = (nextMode: CopilotMode) => {
     setMode(nextMode);
     writeStoredCopilotMode(nextMode);
   };
 
-  const updateQuestion = (nextQuestion: string) => {
-    setQuestion(nextQuestion);
-    writeStoredCopilotQuestion(nextQuestion);
-  };
-
   const askCopilot = async () => {
-    if (loading) return;
+    if (loading || disabled || !open) return;
 
     setLoading(true);
     const requestMode = mode;
-    const requestQuestion = question.trim();
+    const requestQuestion = routeOnly ? "" : question.trim();
     const turnId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
     setTurns((previous) => [
       ...previous,
@@ -228,8 +230,16 @@ export default function AiCopilot({
     }
   };
 
+  if (!open) return null;
+
   return (
-    <section className="ai-copilot" aria-label="AI Copilot">
+    <section
+      className="ai-copilot"
+      aria-label="AI Copilot"
+      onKeyDown={event => {
+        if (event.key === "Escape") onClose?.();
+      }}
+    >
       <div className="panel-heading copilot-heading">
         <div
           {...restDragHandleProps}
@@ -243,7 +253,7 @@ export default function AiCopilot({
           </span>
         </div>
         <div className="copilot-heading-actions">
-          <small>{statusLabel ?? "Gemma 4 26B"}</small>
+          <small>{routeOnly ? "Local solver" : statusLabel ?? "Local solver"}</small>
           {onPinnedChange ? (
             <button
               type="button"
@@ -266,6 +276,7 @@ export default function AiCopilot({
         <label>
           Mode
           <select
+            ref={modeRef}
             value={mode}
             disabled={disabled || loading}
             onChange={(event) => updateMode(event.target.value as CopilotMode)}
@@ -288,11 +299,12 @@ export default function AiCopilot({
         </button>
       </div>
       <textarea
-        value={question}
-        disabled={disabled || loading}
+        aria-label="Optional Copilot question"
+        value={routeOnly ? "" : question}
+        disabled={disabled || loading || routeOnly}
         maxLength={800}
-        placeholder="Optional question"
-        onChange={(event) => updateQuestion(event.target.value)}
+        placeholder={routeOnly ? "Generated on this device, free of charge" : "Optional question"}
+        onChange={(event) => setQuestion(event.target.value)}
       />
       <div className="copilot-thread" ref={threadRef} aria-live="polite">
         {turns.length === 0 ? (

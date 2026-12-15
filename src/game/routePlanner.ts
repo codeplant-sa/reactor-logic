@@ -4,6 +4,7 @@ import type {
   CopilotShortestPath
 } from "./copilot";
 import { planMissionRoute, routeCostsForRobot } from "./mazeSolver";
+import { actionCost, SEAL_RECOVERY_TICKS } from "./interpreter";
 import type { GameState, Position } from "./types";
 
 const commandLabel: Record<CopilotRouteCommand["action"], string> = {
@@ -58,18 +59,18 @@ const commandsToAdvancedPseudoCode = (
       "    if on_hotspot():",
       "        deploy_foam()",
       "",
-      "def run_shortest_route():",
+      "def run_least_cost_route():",
       ...routeBody,
       "",
-      "call run_shortest_route()"
+      "call run_least_cost_route()"
     ].join("\n");
   }
 
   return [
-    "def run_shortest_route():",
+    "def run_least_cost_route():",
     ...routeBody,
     "",
-    "call run_shortest_route()"
+    "call run_least_cost_route()"
   ].join("\n");
 };
 
@@ -145,6 +146,23 @@ export const planShortestPath = (state: GameState): CopilotShortestPath => {
       available: false,
       reason: route.reason
     };
+  }
+
+  // A partially played mission may run out of ticks before its next seal.
+  let ticks = state.meltdownTicks;
+  for (const command of route.commands) {
+    const cost = actionCost(state.robot, command.action) * (command.count ?? 1);
+    if (ticks < cost) {
+      return {
+        ...base,
+        available: false,
+        reason: "The least-cost route exceeds the remaining reactor budget. Reset the robot to try again."
+      };
+    }
+    ticks -= cost;
+    if (command.action === "deployFoam") {
+      ticks = Math.min(state.meltdownLimit, ticks + SEAL_RECOVERY_TICKS);
+    }
   }
 
   return {

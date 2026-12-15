@@ -1,126 +1,68 @@
+import { useSyncExternalStore } from "react";
 import { Howl } from "howler";
 import backgroundMusicUrl from "../../public/bg.mp3";
 import introMusicUrl from "../../public/intro.mp3";
 
-let backgroundMusic: Howl | null = null;
-let introMusic: Howl | null = null;
+type Track = "intro" | "mission";
+
+let active: { track: Track; sound: Howl } | undefined;
 let muted = false;
-let backgroundWanted = false;
-let introWanted = false;
+let unavailable = false;
+const listeners = new Set<() => void>();
 
-const createLoopingMusic = (
-  src: string,
-  volume: number,
-  shouldPlay: () => boolean
-): Howl => {
-  let sound: Howl;
-  sound = new Howl({
-    src: [src],
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+function setUnavailable(value: boolean) {
+  if (value === unavailable) return;
+  unavailable = value;
+  listeners.forEach((notify) => notify());
+}
+
+export const useMusicUnavailable = () => useSyncExternalStore(subscribe, () => unavailable);
+
+function stopMusic() {
+  const previous = active;
+  active = undefined;
+  previous?.sound.unload();
+  setUnavailable(false);
+}
+
+// Start loading only on entry to the relevant screen. An old track's
+// asynchronous error must never mute a newer track or interrupt play.
+function playMusic(track: Track) {
+  if (muted || (active?.track === track && !unavailable)) return;
+  stopMusic();
+  const failed = () => {
+    if (active?.sound === sound) setUnavailable(true);
+  };
+  const sound = new Howl({
+    src: [track === "intro" ? introMusicUrl : backgroundMusicUrl],
     loop: true,
-    volume,
-    preload: false,
-    html5: false,
-    mute: muted,
-    onplayerror: () => {
-      sound.once("unlock", () => {
-        if (shouldPlay() && !muted && !sound.playing()) {
-          sound.play();
-        }
-      });
-    }
+    volume: track === "intro" ? 0.42 : 0.32,
+    autoplay: true,
+    onloaderror: failed,
+    onplayerror: failed
   });
+  active = { track, sound };
+}
 
-  return sound;
-};
-
-const getBackgroundMusic = (): Howl => {
-  if (backgroundMusic) {
-    return backgroundMusic;
-  }
-
-  backgroundMusic = createLoopingMusic(
-    backgroundMusicUrl,
-    0.32,
-    () => backgroundWanted
-  );
-  return backgroundMusic;
-};
-
-const getIntroMusic = (): Howl => {
-  if (introMusic) {
-    return introMusic;
-  }
-
-  introMusic = createLoopingMusic(introMusicUrl, 0.42, () => introWanted);
-  return introMusic;
-};
-
-const preloadSound = (sound: Howl): Promise<void> =>
-  new Promise((resolve, reject) => {
-    if (sound.state() === "loaded") {
-      resolve();
-      return;
-    }
-
-    sound.once("load", () => resolve());
-    sound.once("loaderror", (_id, error) =>
-      reject(new Error(`Audio failed to load: ${String(error)}`))
-    );
-    sound.load();
-  });
-
-export const preloadIntroMusic = () => preloadSound(getIntroMusic());
-
-export const preloadBackgroundMusic = () => preloadSound(getBackgroundMusic());
-
-export const playIntroMusic = () => {
-  backgroundWanted = false;
-  introWanted = true;
-  backgroundMusic?.stop();
-
-  const sound = getIntroMusic();
-  sound.mute(muted);
-
-  if (!muted && !sound.playing()) {
-    sound.play();
-  }
-};
+export const playIntroMusic = () => playMusic("intro");
+export const playBackgroundMusic = () => playMusic("mission");
 
 export const stopIntroMusic = () => {
-  introWanted = false;
-  introMusic?.stop();
+  if (active?.track === "intro") stopMusic();
 };
 
-export const playBackgroundMusic = () => {
-  introWanted = false;
-  backgroundWanted = true;
-  introMusic?.stop();
-
-  const sound = getBackgroundMusic();
-  sound.mute(muted);
-
-  if (!muted && !sound.playing()) {
-    sound.play();
-  }
+export const stopBackgroundMusic = () => {
+  if (active?.track === "mission") stopMusic();
 };
 
 export const setBackgroundMusicMuted = (nextMuted: boolean) => {
   muted = nextMuted;
-  backgroundMusic?.mute(nextMuted);
-  introMusic?.mute(nextMuted);
-
-  if (!nextMuted) {
-    if (backgroundWanted) {
-      playBackgroundMusic();
-    } else if (introWanted) {
-      playIntroMusic();
-    }
-  }
+  active?.sound.mute(muted);
 };
 
 export const isBackgroundMusicMuted = () => muted;
-
-export const stopBackgroundMusic = () => {
-  backgroundWanted = false;
-  backgroundMusic?.stop();
-};

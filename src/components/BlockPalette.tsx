@@ -1,5 +1,5 @@
-import React, { useRef, useState } from "react";
-import { Trash2, Wand2 } from "lucide-react";
+import { useRef, useState } from "react";
+import { Trash2, Undo2, Wand2 } from "lucide-react";
 import { blockDefinitions, paletteBlockTypes } from "../game/blocks";
 import { ProgramBlock } from "../game/types";
 
@@ -9,17 +9,20 @@ const PALETTE_BLOCK_MIME = "application/reactor-palette-block";
 interface BlockPaletteProps {
   onAddBlock: (block: ProgramBlock) => void;
   onLoadTrainingProgram: () => void;
+  onRestoreDraft?: () => void;
   onClearProgram: () => void;
 }
 
 export default function BlockPalette({
   onAddBlock,
   onLoadTrainingProgram,
+  onRestoreDraft,
   onClearProgram
 }: BlockPaletteProps) {
   const [hoveredType, setHoveredType] = useState<string | null>(null);
   const suppressClickAfterDrag = useRef(false);
   const hoveredDefinition = hoveredType ? blockDefinitions[hoveredType] : null;
+  const exampleAction = onRestoreDraft ? "Restore my draft" : "Try example from start";
 
   return (
     <section className="block-palette" aria-label="Control modules">
@@ -70,11 +73,11 @@ export default function BlockPalette({
         <button
           type="button"
           className="palette-action-button training"
-          title="Generate training solution"
-          aria-label="Generate training solution"
-          onClick={onLoadTrainingProgram}
+          title={exampleAction}
+          aria-label={exampleAction}
+          onClick={onRestoreDraft ?? onLoadTrainingProgram}
         >
-          <Wand2 size={16} />
+          {onRestoreDraft ? <Undo2 size={16} /> : <Wand2 size={16} />}
         </button>
         <button
           type="button"

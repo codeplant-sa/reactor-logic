@@ -1,3 +1,13 @@
+import {
+  directionBetween,
+  directionOrder,
+  getNextPosition,
+  isBlocked,
+  positionKey,
+  samePosition,
+  turnLeft,
+  turnRight
+} from "./grid";
 import type { Direction, Hotspot, Maze, Position, RobotConfig } from "./types";
 
 export type RouteAction =
@@ -45,17 +55,8 @@ type SearchNode = {
 };
 
 type ParentStep = {
-  previousKey: string | null;
+  previousKey: number | null;
   command?: RouteCommand;
-};
-
-const directionOrder: Direction[] = ["north", "east", "south", "west"];
-
-const directionVectors: Record<Direction, Position> = {
-  north: { x: 0, y: -1 },
-  east: { x: 1, y: 0 },
-  south: { x: 0, y: 1 },
-  west: { x: -1, y: 0 }
 };
 
 export const DEFAULT_ROUTE_COSTS: RouteCosts = {
@@ -69,39 +70,6 @@ export const routeCostsForRobot = (robot: RobotConfig): RouteCosts => ({
   turnCost: robot.turnCost,
   deployCost: robot.deployCost
 });
-
-const positionKey = (position: Position): string => `${position.x},${position.y}`;
-
-const samePosition = (left: Position, right: Position): boolean =>
-  left.x === right.x && left.y === right.y;
-
-const getNextPosition = (position: Position, direction: Direction): Position => ({
-  x: position.x + directionVectors[direction].x,
-  y: position.y + directionVectors[direction].y
-});
-
-const isWall = (maze: Maze, position: Position): boolean =>
-  position.x < 0 ||
-  position.y < 0 ||
-  position.x >= maze.width ||
-  position.y >= maze.height ||
-  maze.cells[position.y][position.x].wall;
-
-const turnLeft = (direction: Direction): Direction =>
-  directionOrder[(directionOrder.indexOf(direction) + 3) % directionOrder.length];
-
-const turnRight = (direction: Direction): Direction =>
-  directionOrder[(directionOrder.indexOf(direction) + 1) % directionOrder.length];
-
-const directionBetween = (from: Position, to: Position): Direction => {
-  if (to.x > from.x) return "east";
-  if (to.x < from.x) return "west";
-  if (to.y > from.y) return "south";
-  return "north";
-};
-
-const stateKey = (node: Pick<SearchNode, "position" | "facing" | "mask">): string =>
-  `${node.position.x},${node.position.y}|${node.facing}|${node.mask}`;
 
 class PriorityQueue<T extends { cost: number }> {
   private items: T[] = [];
@@ -184,13 +152,13 @@ class PriorityQueue<T extends { cost: number }> {
 }
 
 const reconstructCommands = (
-  endKey: string,
-  parents: Map<string, ParentStep>
+  endKey: number,
+  parents: Map<number, ParentStep>
 ): RouteCommand[] => {
   const commands: RouteCommand[] = [];
-  let cursor: string | null = endKey;
+  let cursor: number | null = endKey;
 
-  while (cursor) {
+  while (cursor !== null) {
     const parent = parents.get(cursor);
     if (!parent) {
       break;
@@ -283,10 +251,15 @@ export const planMissionRoute = ({
     mask: 0,
     cost: 0
   };
+  // Up to 31 × 31 cells, four headings and 32 seal masks. Numeric keys
+  // avoid allocating strings on each turn during synchronous level setup.
+  const stateKey = ({ position, facing, mask }: SearchNode) =>
+    ((mask * maze.height + position.y) * maze.width + position.x) *
+      directionOrder.length + directionOrder.indexOf(facing);
   const startKey = stateKey(startNode);
   const frontier = new PriorityQueue<SearchNode>();
-  const costsByKey = new Map<string, number>([[startKey, 0]]);
-  const parents = new Map<string, ParentStep>([
+  const costsByKey = new Map<number, number>([[startKey, 0]]);
+  const parents = new Map<number, ParentStep>([
     [startKey, { previousKey: null }]
   ]);
 
@@ -317,7 +290,7 @@ export const planMissionRoute = ({
 
     const push = (
       next: SearchNode,
-      previousKey: string,
+      previousKey: number,
       command: RouteCommand
     ) => {
       const nextKey = stateKey(next);
@@ -355,10 +328,7 @@ export const planMissionRoute = ({
     );
 
     const target = getNextPosition(current.position, current.facing);
-    if (
-      !isWall(maze, target) &&
-      !(samePosition(target, maze.extraction) && current.mask !== allSealedMask)
-    ) {
+    if (!isBlocked(maze, target, current.mask !== allSealedMask)) {
       push(
         {
           ...current,

@@ -190,7 +190,7 @@ export class CodeplantGameSdk {
     this.apiBaseUrl = options.apiBaseUrl?.replace(/\/+$/, "");
     this.defaultGameId = options.gameId;
     this.defaultUserId = options.userId;
-    this.getAuthToken = options.getAuthToken || getCodeplantStoredAuthToken;
+    this.getAuthToken = options.getAuthToken ?? (() => null);
     this.headers = options.headers;
     this.fetchImpl = options.fetch;
   }
@@ -553,15 +553,6 @@ export function createCodeplantGameSdk(options: CodeplantGameSdkOptions = {}): C
   return new CodeplantGameSdk(options);
 }
 
-export function getCodeplantStoredAuthToken(): string | null {
-  try {
-    if (typeof globalThis.localStorage === "undefined") return null;
-    return globalThis.localStorage.getItem("auth_token") || globalThis.localStorage.getItem("token");
-  } catch {
-    return null;
-  }
-}
-
 export function createCodeplantIdempotencyKey(prefix = "event"): string {
   const normalizedPrefix = prefix.trim() || "event";
 
@@ -573,11 +564,12 @@ export function createCodeplantIdempotencyKey(prefix = "event"): string {
 }
 
 export function summarizeAICredits(aiCredits: AICreditBalance[]): CodeplantAICreditSummary {
+  const active = aiCredits.filter(credit => credit.isActive && credit.remainingTokens > 0 && (!credit.expiresAt || credit.expiresAt > Date.now()));
   return {
-    activeCredits: aiCredits.filter((credit) => credit.isActive && credit.remainingTokens > 0).length,
+    activeCredits: active.length,
     totalTokens: aiCredits.reduce((total, credit) => total + credit.totalTokens, 0),
     usedTokens: aiCredits.reduce((total, credit) => total + credit.usedTokens, 0),
-    remainingTokens: aiCredits.reduce((total, credit) => total + credit.remainingTokens, 0),
+    remainingTokens: active.reduce((total, credit) => total + credit.remainingTokens, 0),
     balances: aiCredits,
   };
 }

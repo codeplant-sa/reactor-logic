@@ -1,11 +1,12 @@
-import React from "react";
-import { Timer } from "lucide-react";
+import type { ReactNode } from "react";
+import { Gauge } from "lucide-react";
+import { SEAL_RECOVERY_TICKS } from "../game/interpreter";
 import { GameState } from "../game/types";
 
 interface HUDProps {
   state: GameState;
-  controls?: React.ReactNode;
-  bottomLeading?: React.ReactNode;
+  controls?: ReactNode;
+  bottomLeading?: ReactNode;
 }
 
 const StatusPill = ({ state }: { state: GameState }) => {
@@ -19,39 +20,16 @@ const StatusPill = ({ state }: { state: GameState }) => {
   return <span className={`status-pill ${state.executionStatus}`}>{label}</span>;
 };
 
-const clamp = (value: number, min: number, max: number): number =>
-  Math.min(max, Math.max(min, value));
-
-const formatTime = (seconds: number): string => {
-  const safeSeconds = Math.max(0, Math.ceil(seconds));
-  const minutes = Math.floor(safeSeconds / 60);
-  const remainingSeconds = safeSeconds % 60;
-  return `${minutes}:${remainingSeconds.toString().padStart(2, "0")}`;
-};
-
 export default function HUD({ state, controls, bottomLeading }: HUDProps) {
   const missionTitle = state.maze.trainingGuide
     ? `Training L${state.level}: ${state.maze.trainingGuide.focus}`
-    : "Reactor Logic: Foam Run";
-  const meltdownLimit = Math.max(1, state.meltdownLimit);
-  const dangerRatio = clamp(
-    1 - state.meltdownTicks / meltdownLimit,
-    0,
-    1
-  );
-  const gaugeRatio = 0.5 + dangerRatio * 0.5;
-  const dangerPercent = Math.round(gaugeRatio * 100);
-  const dangerBand =
-    gaugeRatio >= 0.82
-      ? "red"
-      : gaugeRatio >= 0.62
-        ? "orange"
-        : gaugeRatio >= 0.36
-          ? "blue"
-          : "green";
-  const gaugeStyle = {
-    "--danger-progress": `${dangerPercent}%`
-  } as React.CSSProperties;
+    : `Reactor Logic · Level ${state.level}`;
+  const limit = Math.max(1, state.meltdownLimit);
+  const remaining = Math.max(0, Math.min(state.meltdownTicks, limit));
+  const fraction = remaining / limit;
+  const band = fraction <= 0.15 ? "red" : fraction <= 0.35 ? "orange" : "green";
+  const open = state.hotspots.filter((spot) => !spot.sealed).length;
+  const message = state.failureReason ?? state.missionLog[0];
 
   return (
     <>
@@ -61,26 +39,37 @@ export default function HUD({ state, controls, bottomLeading }: HUDProps) {
           <StatusPill state={state} />
         </div>
         {controls ? <div className="header-controls">{controls}</div> : null}
+        <p
+          className={`mission-feedback ${state.executionStatus}`}
+          aria-live={state.executionStatus === "running" ? "off" : "polite"}
+          aria-atomic="true"
+        >
+          {message}
+        </p>
       </header>
-      <div className="bottom-hud" aria-label="Reactor timer">
+      <div className="bottom-hud">
         <div className="hud-grid">
           {bottomLeading}
           <section
-            className={`reactor-gauge ${dangerBand}`}
-            style={gaugeStyle}
-            aria-label={`Explosion timer ${formatTime(state.meltdownTicks)} remaining`}
+            className={`reactor-gauge ${band}`}
+            role="meter"
+            aria-label="Action budget in ticks"
+            aria-valuenow={remaining}
+            aria-valuemin={0}
+            aria-valuemax={limit}
+            title={`Move ${state.robot.moveCost} · Turn ${state.robot.turnCost} · Deploy ${state.robot.deployCost} · Seal +${SEAL_RECOVERY_TICKS}`}
           >
-            <div className="reactor-gauge-header">
-              <span>
-                <Timer size={15} />
-                Reactor gauge
-              </span>
-              <strong>{formatTime(state.meltdownTicks)}</strong>
-            </div>
+            <span><Gauge size={15} aria-hidden /> Ticks</span>
             <div className="reactor-gauge-track" aria-hidden>
-              <i />
+              <i style={{ width: `${fraction * 100}%` }} />
             </div>
+            <strong>{remaining} / {limit}</strong>
           </section>
+          <div className="mission-resources" role="group" aria-label="Mission stats">
+            <span>Foam <strong>{state.foamCharges}</strong></span>
+            <span>Unsealed <strong>{open}</strong></span>
+            <span>Actions <strong>{state.actionsUsed}</strong></span>
+          </div>
         </div>
       </div>
     </>

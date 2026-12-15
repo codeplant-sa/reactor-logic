@@ -17,7 +17,7 @@ export const CONDITION_OPTIONS: Array<{
   {
     type: "wall_ahead",
     label: "wall ahead",
-    help: "True when the next grid cell is blocked."
+    help: "True when a wall or locked extraction gate blocks the next move."
   },
   {
     type: "bumped_wall",
@@ -98,6 +98,11 @@ export const CONDITION_OPTIONS: Array<{
 ];
 
 export const COUNTER_OPERATORS: CounterOperator[] = ["<", "<=", "==", "!=", ">=", ">"];
+
+export const normalizeRepeatCount = (value: unknown): number => {
+  const count = typeof value === "number" || typeof value === "string" ? Number(value) : NaN;
+  return Number.isFinite(count) ? Math.min(99, Math.max(0, Math.trunc(count))) : 1;
+};
 
 export const makeBlockId = (prefix = "block"): string => {
   blockSequence += 1;
@@ -271,10 +276,10 @@ export const blockDefinitions: Record<string, BlockDefinition> = {
     createDefaultBlock: () => block("repeat", { count: 3 }, ensureBody("body")),
     interpreter: { kind: "control" },
     toPseudoCode: (item, context) => [
-      `${indent(context.indent)}repeat ${Number(item.params.count ?? 1)}:`,
+      `${indent(context.indent)}repeat ${normalizeRepeatCount(item.params.count)}:`,
       ...renderChild(context, item.children?.body, context.indent + 1)
     ],
-    description: "Run nested blocks a fixed number of times.",
+    description: "Run nested blocks a whole number of times, from 0 to 99.",
     concept: "loop"
   },
   while: {

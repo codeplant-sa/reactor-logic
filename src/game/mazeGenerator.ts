@@ -1,4 +1,14 @@
-import { createBlock } from "./blocks";
+import { countBlocks, createBlock } from "./blocks";
+import {
+  chooseStartFacing,
+  directionOrder,
+  directionVectors,
+  getNextPosition,
+  isWall,
+  positionKey,
+  samePosition
+} from "./grid";
+import { DEFAULT_ROUTE_COSTS, planMissionRoute, routeCostsForRobot } from "./mazeSolver";
 import {
   ConditionType,
   Direction,
@@ -7,6 +17,17 @@ import {
   ProgramBlock,
   RobotConfig
 } from "./types";
+
+export {
+  directionBetween,
+  getNextPosition,
+  isInside,
+  isWall,
+  positionKey,
+  samePosition,
+  turnLeft,
+  turnRight
+} from "./grid";
 
 type DistanceMap = Map<string, number>;
 
@@ -40,55 +61,6 @@ type PredefinedLevelDefinition = {
   initialFoam: number;
   meltdownTicks: number;
   trainingGuide: NonNullable<Maze["trainingGuide"]>;
-};
-
-const directionOrder: Direction[] = ["north", "east", "south", "west"];
-
-const directionVectors: Record<Direction, Position> = {
-  north: { x: 0, y: -1 },
-  east: { x: 1, y: 0 },
-  south: { x: 0, y: 1 },
-  west: { x: -1, y: 0 }
-};
-
-export const positionKey = (position: Position): string =>
-  `${position.x},${position.y}`;
-
-export const samePosition = (a: Position, b: Position): boolean =>
-  a.x === b.x && a.y === b.y;
-
-export const getNextPosition = (
-  position: Position,
-  direction: Direction
-): Position => ({
-  x: position.x + directionVectors[direction].x,
-  y: position.y + directionVectors[direction].y
-});
-
-export const turnLeft = (direction: Direction): Direction =>
-  directionOrder[(directionOrder.indexOf(direction) + 3) % directionOrder.length];
-
-export const turnRight = (direction: Direction): Direction =>
-  directionOrder[(directionOrder.indexOf(direction) + 1) % directionOrder.length];
-
-export const directionBetween = (from: Position, to: Position): Direction => {
-  if (to.x > from.x) return "east";
-  if (to.x < from.x) return "west";
-  if (to.y > from.y) return "south";
-  return "north";
-};
-
-export const isInside = (maze: Maze, position: Position): boolean =>
-  position.x >= 0 &&
-  position.y >= 0 &&
-  position.x < maze.width &&
-  position.y < maze.height;
-
-export const isWall = (maze: Maze, position: Position): boolean => {
-  if (!isInside(maze, position)) {
-    return true;
-  }
-  return maze.cells[position.y][position.x].wall;
 };
 
 const hashSeed = (seed: string): number => {
@@ -546,48 +518,15 @@ const carveOpenResponseZones = (
   }
 };
 
-const approximateParActions = (maze: Maze): number => {
-  const points = [maze.start, ...maze.hotspots.map((hotspot) => hotspot.position), maze.extraction];
-  const distances = points.map((point) => bfsDistances(maze, point));
-  const hotspotCount = maze.hotspots.length;
-  const allVisitedMask = (1 << hotspotCount) - 1;
-  const memo = new Map<string, number>();
-
-  const distanceBetween = (fromIndex: number, toIndex: number) => {
-    const key = positionKey(points[toIndex]);
-    return distances[fromIndex].get(key) ?? Number.POSITIVE_INFINITY;
-  };
-
-  const visit = (currentIndex: number, mask: number): number => {
-    const memoKey = `${currentIndex}|${mask}`;
-    if (memo.has(memoKey)) {
-      return memo.get(memoKey)!;
-    }
-
-    if (mask === allVisitedMask) {
-      return distanceBetween(currentIndex, hotspotCount + 1);
-    }
-
-    let best = Number.POSITIVE_INFINITY;
-    for (let hotspotIndex = 0; hotspotIndex < hotspotCount; hotspotIndex += 1) {
-      const bit = 1 << hotspotIndex;
-      if ((mask & bit) === 0) {
-        const targetIndex = hotspotIndex + 1;
-        best = Math.min(
-          best,
-          distanceBetween(currentIndex, targetIndex) +
-            visit(targetIndex, mask | bit)
-        );
-      }
-    }
-    memo.set(memoKey, best);
-    return best;
-  };
-
-  const movementDistance = visit(0, 0);
-  const turnEstimate = Math.ceil(movementDistance * 0.35);
-  return Math.max(8, movementDistance + turnEstimate + hotspotCount);
-};
+const planStartingRoute = (maze: Maze, facing: Direction, robot?: RobotConfig) =>
+  planMissionRoute({
+    maze,
+    position: maze.start,
+    facing,
+    hotspots: maze.hotspots,
+    foamCharges: maze.initialFoam + (robot?.extraFoamCharges ?? 0),
+    costs: robot ? routeCostsForRobot(robot) : DEFAULT_ROUTE_COSTS
+  });
 
 const selectSpreadHotspotCells = (
   maze: Maze,
@@ -814,6 +753,7 @@ const createPredefinedMaze = (definition: PredefinedLevelDefinition): Maze => {
     extraction,
     hotspots,
     parActions: definition.parActions,
+    parBlocks: countBlocks(trainingProgramBuilders[definition.level]()),
     seed: definition.seed,
     baseRadiation: definition.baseRadiation,
     initialFoam: definition.initialFoam,
@@ -824,7 +764,11 @@ const createPredefinedMaze = (definition: PredefinedLevelDefinition): Maze => {
   };
 };
 
-export const generateMaze = (level: number, requestedSeed?: string): Maze => {
+export const generateMaze = (
+  level: number,
+  requestedSeed?: string,
+  robot?: RobotConfig
+): Maze => {
   const difficulty = Math.max(1, level);
   const predefined = PREDEFINED_LEVELS[difficulty];
   if (predefined) {
@@ -850,6 +794,7 @@ export const generateMaze = (level: number, requestedSeed?: string): Maze => {
     extraction: start,
     hotspots: [],
     parActions: 0,
+    parBlocks: 0,
     seed,
     baseRadiation: 0,
     initialFoam: 0,
@@ -900,16 +845,19 @@ export const generateMaze = (level: number, requestedSeed?: string): Maze => {
     meltdownTicks: 0
   };
 
-  const parActions = approximateParActions(maze);
-  const meltdownTicks = Math.max(
-    parActions + 16,
-    Math.floor(parActions * 1.45) + 8 - Math.min(6, difficulty)
-  );
-
+  // The par counts commands on a minimum-cost route. Budget against its full
+  // cost so every robot can finish without depending on future seal bonuses.
+  const route = planStartingRoute(maze, chooseStartFacing(maze), robot);
+  if (!route.available) {
+    throw new Error(route.reason ?? "Unable to plan a route through this maze.");
+  }
+  const parActions = route.commands.reduce((sum, command) => sum + (command.count ?? 1), 0);
   return {
     ...maze,
     parActions,
-    meltdownTicks
+    // Each compressed straight run becomes a repeat containing one move.
+    parBlocks: route.commands.reduce((sum, { count = 1 }) => sum + (count > 1 ? 2 : 1), 0),
+    meltdownTicks: Math.max(route.cost + 16, Math.ceil(route.cost * 1.35))
   };
 };
 
@@ -1019,52 +967,17 @@ const trainingProgramBuilders: Record<number, () => ProgramBlock[]> = {
   3: buildLevelThreeTrainingProgram
 };
 
-export const buildPracticeProgram = (
-  _maze: Maze,
-  _initialFacing: Direction = "east"
-): ProgramBlock[] => {
-  const sealIfPresent = "seal_if_present";
-  const bumperSweepStep = "bumper_sweep_step";
-
-  return [
-    defineProcedureBlock(sealIfPresent, [
-      markTileBlock(),
-      ifBlock("on_hotspot", [deployFoamBlock()])
-    ]),
-    defineProcedureBlock(bumperSweepStep, [
-      callProcedureBlock(sealIfPresent),
-      markTileBlock(),
-      turnLeftBlock(),
-      move(),
-      markTileBlock(),
-      ifBlock("bumped_wall", [
-        turnRightBlock(),
-        move(),
-        markTileBlock(),
-        ifBlock("bumped_wall", [
-          turnRightBlock(),
-          move(),
-          markTileBlock(),
-          ifBlock("bumped_wall", [
-            turnRightBlock(),
-            move(),
-            markTileBlock()
-          ])
-        ])
-      ]),
-      callProcedureBlock(sealIfPresent)
-    ]),
-    whileBlock("hotspots_left_gt_0", [callProcedureBlock(bumperSweepStep)]),
-    callProcedureBlock(sealIfPresent),
-    whileBlock("not_at_extraction", [callProcedureBlock(bumperSweepStep)])
-  ];
-};
-
 export const buildTrainingProgram = (
   maze: Maze,
-  initialFacing: Direction = "east",
-  _robot?: RobotConfig
+  initialFacing: Direction = chooseStartFacing(maze),
+  robot?: RobotConfig
 ): ProgramBlock[] => {
   const builder = trainingProgramBuilders[maze.difficulty];
-  return builder ? builder() : buildPracticeProgram(maze, initialFacing);
+  if (builder) return builder();
+
+  const route = planStartingRoute(maze, initialFacing, robot);
+  if (!route.available) return [];
+  return route.commands.map(({ action, count = 1 }) =>
+    count > 1 ? repeatBlock(count, [createBlock(action)]) : createBlock(action)
+  );
 };

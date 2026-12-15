@@ -1,23 +1,5 @@
 const path = require("path");
-const fs = require("fs");
 const HtmlWebpackPlugin = require("html-webpack-plugin");
-
-class CopyIntroMediaPlugin {
-  apply(compiler) {
-    compiler.hooks.afterEmit.tap("CopyIntroMediaPlugin", () => {
-      const assets = ["intro-sm.m4v", "intro-poster.jpg"];
-
-      assets.forEach((asset) => {
-        const source = path.resolve(__dirname, "public", asset);
-        const target = path.resolve(__dirname, "dist", asset);
-
-        if (fs.existsSync(source)) {
-          fs.copyFileSync(source, target);
-        }
-      });
-    });
-  }
-}
 
 module.exports = {
   entry: "./src/index.tsx",
@@ -41,17 +23,14 @@ module.exports = {
         use: ["style-loader", "css-loader"]
       },
       {
-        test: /\.(png|jpe?g|gif|webp)$/i,
+        test: /\.(png|jpe?g|gif|webp|mp3|ogg|wav|m4v|mp4)$/i,
         type: "asset/resource",
         generator: {
-          filename: "assets/[name].[contenthash][ext]"
-        }
-      },
-      {
-        test: /\.(mp3|ogg|wav|m4v|mp4)$/i,
-        type: "asset/resource",
-        generator: {
-          filename: "assets/[name].[contenthash][ext]"
+          // Preserve the original intro URLs in both memory and production builds.
+          filename: ({ filename }) =>
+            /(?:^|[\\/])(?:intro-sm\.m4v|intro-poster\.jpg)$/.test(filename)
+              ? "[name][ext]"
+              : "assets/[name].[contenthash][ext]"
         }
       }
     ]
@@ -59,8 +38,7 @@ module.exports = {
   plugins: [
     new HtmlWebpackPlugin({
       template: "./public/index.html"
-    }),
-    new CopyIntroMediaPlugin()
+    })
   ],
   devServer: {
     static: {

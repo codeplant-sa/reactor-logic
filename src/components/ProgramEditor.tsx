@@ -15,9 +15,11 @@ import {
   collectProcedureNames,
   CONDITION_OPTIONS,
   COUNTER_OPERATORS,
-  createBlock
+  createBlock,
+  normalizeRepeatCount,
+  paletteBlockTypes
 } from "../game/blocks";
-import { ChildSlot, CounterOperator, ProgramBlock } from "../game/types";
+import { ChildSlot, ProgramBlock } from "../game/types";
 import BlockPalette from "./BlockPalette";
 
 type SlotKey = ChildSlot | "root";
@@ -40,6 +42,7 @@ interface ProgramEditorProps {
   onProgramChange: (program: ProgramBlock[]) => void;
   onCliCommand: (commands: CliCommand[]) => string[];
   onLoadTrainingProgram: () => void;
+  onRestoreDraft?: () => void;
   onClearProgram: () => void;
 }
 
@@ -298,8 +301,9 @@ function ParamEditor({
           type="number"
           min={0}
           max={99}
-          value={Number(block.params.count ?? 1)}
-          onChange={(event) => update("count", Number(event.target.value))}
+          step={1}
+          value={normalizeRepeatCount(block.params.count)}
+          onChange={(event) => update("count", normalizeRepeatCount(event.target.value))}
         />
       </label>
     );
@@ -409,11 +413,11 @@ function ParamEditor({
       <label className="param-row">
         Name
         <input
-          list="procedure-names"
+          list={`procedure-names-${block.id}`}
           value={String(block.params.name ?? "routine_a")}
           onChange={(event) => update("name", event.target.value)}
         />
-        <datalist id="procedure-names">
+        <datalist id={`procedure-names-${block.id}`}>
           {procedureNames.map((name) => (
             <option key={name} value={name} />
           ))}
@@ -431,6 +435,7 @@ export default function ProgramEditor({
   onProgramChange,
   onCliCommand,
   onLoadTrainingProgram,
+  onRestoreDraft,
   onClearProgram
 }: ProgramEditorProps) {
   const procedureNames = useMemo(() => collectProcedureNames(program), [program]);
@@ -462,6 +467,7 @@ export default function ProgramEditor({
     }
 
     if (payload.source === "palette") {
+      if (!paletteBlockTypes.includes(payload.type)) return;
       onProgramChange(insertBlock(program, target, createBlock(payload.type)));
       return;
     }
@@ -554,6 +560,8 @@ export default function ProgramEditor({
         }`}
         draggable
         onDragStart={(event) => {
+          // Ancestor articles are draggable too. Only the innermost one owns this drag.
+          event.stopPropagation();
           event.dataTransfer.effectAllowed = "move";
           event.dataTransfer.setData(PROGRAM_BLOCK_MIME, block.id);
           event.dataTransfer.setData(
@@ -655,6 +663,7 @@ export default function ProgramEditor({
           <BlockPalette
             onAddBlock={addPaletteBlock}
             onLoadTrainingProgram={onLoadTrainingProgram}
+            onRestoreDraft={onRestoreDraft}
             onClearProgram={onClearProgram}
           />
           {renderList(program, null, "root")}

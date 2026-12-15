@@ -1,219 +1,118 @@
 import { createCodeplantGameSdk, type CodeplantGameSdk } from "../sdk";
+import type { GameProfileResponse } from "../types/playerProfile";
 
 export const CODEPLANT_GAME_ID = "reactor-logic-foam-run";
 export const CODEPLANT_DEFAULT_API_BASE_URL = "https://codeplant.co.za";
+const SESSION_KEY = "reactor-logic.codeplant-launch-session";
+const LAUNCH_FIELDS = ["codeplant_sdk_key", "codeplant_api_base", "codeplant_game_id", "codeplant_environment"];
 
-const LAUNCH_SESSION_STORAGE_KEY = "reactor-logic.codeplant-launch-session";
-const CODEPLANT_QUERY_PARAMS = [
-  "codeplant_sdk_key",
-  "codeplant_api_base",
-  "codeplant_game_id",
-  "codeplant_environment"
-];
-
-interface CodeplantLaunchSession {
+interface LaunchSession {
   apiBaseUrl: string;
   gameId: string;
   authToken: string;
   userId?: string;
-  userEmail?: string;
-  environmentSlug?: string;
   expiresAt?: number;
 }
 
-interface CodeplantLaunchExchangeResponse {
-  sdk?: Partial<CodeplantLaunchSession>;
-}
-
-export interface CodeplantClient {
+export interface PlayerConnection {
   sdk: CodeplantGameSdk;
-  gameId: string;
-  apiBaseUrl: string;
-  launchedFromPlatform: boolean;
+  profile: GameProfileResponse;
+  userId: string;
   getAuthToken: () => string | null;
 }
 
-let clientPromise: Promise<CodeplantClient> | null = null;
+function trustedBase(value: unknown) {
+  return typeof value === "string" &&
+    value.replace(/\/+$/, "") === CODEPLANT_DEFAULT_API_BASE_URL;
+}
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
-
-const normalizeBaseUrl = (value: string | null | undefined): string =>
-  (value || CODEPLANT_DEFAULT_API_BASE_URL).replace(/\/+$/, "");
-
-const readStoredToken = (): string | null => {
-  try {
-    return (
-      window.localStorage.getItem("auth_token") ||
-      window.localStorage.getItem("token")
-    );
-  } catch {
+export function parseLaunch(value: unknown): LaunchSession | null {
+  if (!value || typeof value !== "object") return null;
+  const { apiBaseUrl, gameId, authToken, userId, expiresAt } = value as Partial<LaunchSession>;
+  if (!trustedBase(apiBaseUrl) || gameId !== CODEPLANT_GAME_ID ||
+      typeof authToken !== "string" || !authToken.trim() ||
+      (expiresAt !== undefined && (!Number.isFinite(expiresAt) || expiresAt <= Date.now()))) {
     return null;
   }
-};
-
-const readLaunchSession = (): CodeplantLaunchSession | null => {
-  try {
-    const raw = window.sessionStorage.getItem(LAUNCH_SESSION_STORAGE_KEY);
-    if (!raw) return null;
-
-    const parsed: unknown = JSON.parse(raw);
-    if (!isRecord(parsed)) return null;
-
-    const { apiBaseUrl, gameId, authToken, expiresAt } = parsed;
-    if (
-      typeof apiBaseUrl !== "string" ||
-      typeof gameId !== "string" ||
-      typeof authToken !== "string" ||
-      !authToken
-    ) {
-      return null;
-    }
-
-    if (typeof expiresAt === "number" && expiresAt <= Date.now()) {
-      window.sessionStorage.removeItem(LAUNCH_SESSION_STORAGE_KEY);
-      return null;
-    }
-
-    return {
-      apiBaseUrl: normalizeBaseUrl(apiBaseUrl),
-      gameId,
-      authToken,
-      userId: typeof parsed.userId === "string" ? parsed.userId : undefined,
-      userEmail:
-        typeof parsed.userEmail === "string" ? parsed.userEmail : undefined,
-      environmentSlug:
-        typeof parsed.environmentSlug === "string"
-          ? parsed.environmentSlug
-          : undefined,
-      expiresAt: typeof expiresAt === "number" ? expiresAt : undefined
-    };
-  } catch {
-    return null;
-  }
-};
-
-const writeLaunchSession = (session: CodeplantLaunchSession): void => {
-  try {
-    window.sessionStorage.setItem(
-      LAUNCH_SESSION_STORAGE_KEY,
-      JSON.stringify(session)
-    );
-  } catch {
-    // Session storage can be unavailable in locked-down embeds.
-  }
-};
-
-const clearCodeplantLaunchParams = (): void => {
-  try {
-    const url = new URL(window.location.href);
-    let changed = false;
-
-    CODEPLANT_QUERY_PARAMS.forEach((key) => {
-      if (url.searchParams.has(key)) {
-        url.searchParams.delete(key);
-        changed = true;
-      }
-    });
-
-    if (changed) {
-      window.history.replaceState(
-        window.history.state,
-        document.title,
-        `${url.pathname}${url.search}${url.hash}`
-      );
-    }
-  } catch {
-    // URL cleanup is cosmetic; SDK initialization should continue without it.
-  }
-};
-
-const exchangeLaunchKey = async (
-  apiBaseUrl: string,
-  launchKey: string
-): Promise<CodeplantLaunchSession> => {
-  const response = await fetch(
-    `${apiBaseUrl}/api/environments/launch/${encodeURIComponent(launchKey)}`
-  );
-  const payload = (await response.json().catch(() => ({}))) as
-    | CodeplantLaunchExchangeResponse
-    | Record<string, unknown>;
-
-  if (!response.ok) {
-    const message =
-      isRecord(payload) && typeof payload.error === "string"
-        ? payload.error
-        : "Could not initialize Codeplant SDK launch session.";
-    throw new Error(message);
-  }
-
-  const sdk = isRecord(payload) && isRecord(payload.sdk) ? payload.sdk : {};
-  if (
-    typeof sdk.apiBaseUrl !== "string" ||
-    typeof sdk.gameId !== "string" ||
-    typeof sdk.authToken !== "string"
-  ) {
-    throw new Error("Codeplant SDK launch response was incomplete.");
-  }
-
   return {
-    apiBaseUrl: normalizeBaseUrl(sdk.apiBaseUrl),
-    gameId: sdk.gameId,
-    authToken: sdk.authToken,
-    userId: typeof sdk.userId === "string" ? sdk.userId : undefined,
-    userEmail: typeof sdk.userEmail === "string" ? sdk.userEmail : undefined,
-    environmentSlug:
-      typeof sdk.environmentSlug === "string"
-        ? sdk.environmentSlug
-        : undefined,
-    expiresAt: typeof sdk.expiresAt === "number" ? sdk.expiresAt : undefined
+    apiBaseUrl: CODEPLANT_DEFAULT_API_BASE_URL, gameId, authToken, expiresAt,
+    userId: typeof userId === "string" ? userId : undefined
   };
-};
+}
 
-export const getCodeplantClient = async (): Promise<CodeplantClient> => {
-  if (clientPromise) {
-    return clientPromise;
-  }
+export function clearLaunch() {
+  try { window.sessionStorage.removeItem(SESSION_KEY); } catch { /* storage disabled */ }
+}
 
-  clientPromise = (async () => {
-    const params = new URLSearchParams(window.location.search);
-    const launchKey = params.get("codeplant_sdk_key");
-    const queryApiBaseUrl = normalizeBaseUrl(params.get("codeplant_api_base"));
-    const queryGameId = params.get("codeplant_game_id") || CODEPLANT_GAME_ID;
-    let launchSession = readLaunchSession();
-    let launchedFromPlatform = Boolean(launchSession);
+export function canRetryProfile() {
+  try { return !!parseLaunch(JSON.parse(window.sessionStorage.getItem(SESSION_KEY) ?? "null")); }
+  catch { return false; }
+}
 
-    if (launchKey) {
-      try {
-        launchSession = await exchangeLaunchKey(queryApiBaseUrl, launchKey);
-        writeLaunchSession(launchSession);
-        launchedFromPlatform = true;
-        clearCodeplantLaunchParams();
-      } catch (error) {
-        console.warn("Codeplant launch exchange failed", error);
-      }
+async function readLaunch(): Promise<LaunchSession | null> {
+  const url = new URL(window.location.href);
+  const key = url.searchParams.get("codeplant_sdk_key");
+  const origin = url.searchParams.get("codeplant_api_base");
+  const game = url.searchParams.get("codeplant_game_id");
+  const launching = LAUNCH_FIELDS.some(field => url.searchParams.has(field));
+  if (!launching) {
+    // Only a reload resumes the current player. A new link starts a guest session.
+    const navigation = performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined;
+    if (navigation?.type !== "reload") {
+      clearLaunch();
+      return null;
     }
+    try {
+      const stored = parseLaunch(JSON.parse(window.sessionStorage.getItem(SESSION_KEY) ?? "null"));
+      if (!stored) clearLaunch();
+      return stored;
+    } catch {
+      clearLaunch();
+      return null;
+    }
+  }
+  clearLaunch();
+  LAUNCH_FIELDS.forEach(field => url.searchParams.delete(field));
+  window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
+  if (!key || (origin !== null && !trustedBase(origin)) ||
+      (game !== null && game !== CODEPLANT_GAME_ID)) {
+    throw new Error("Invalid launch settings.");
+  }
+  const response = await fetch(
+    CODEPLANT_DEFAULT_API_BASE_URL + "/api/environments/launch/" + encodeURIComponent(key),
+    { redirect: "error", referrerPolicy: "no-referrer", cache: "no-store", signal: AbortSignal.timeout(8000) }
+  );
+  if (!response.ok) throw new Error("Launch unavailable.");
+  const session = parseLaunch((await response.json())?.sdk);
+  if (!session) throw new Error("Invalid launch response.");
+  try { window.sessionStorage.setItem(SESSION_KEY, JSON.stringify(session)); } catch { /* in-memory only */ }
+  return session;
+}
 
-    const apiBaseUrl = normalizeBaseUrl(
-      launchSession?.apiBaseUrl || queryApiBaseUrl
-    );
-    const gameId = launchSession?.gameId || queryGameId;
-    const getAuthToken = () => launchSession?.authToken || readStoredToken();
-    const sdk = createCodeplantGameSdk({
-      apiBaseUrl,
-      gameId,
-      userId: launchSession?.userId,
-      getAuthToken
-    });
-
-    return {
-      sdk,
-      gameId,
-      apiBaseUrl,
-      launchedFromPlatform,
-      getAuthToken
-    };
-  })();
-
-  return clientPromise;
-};
+export async function connectPlayer(): Promise<PlayerConnection | null> {
+  const launch = await readLaunch();
+  if (!launch) return null;
+  const getAuthToken = () => launch.expiresAt !== undefined && launch.expiresAt <= Date.now()
+    ? null : launch.authToken;
+  const sdk = createCodeplantGameSdk({
+    apiBaseUrl: CODEPLANT_DEFAULT_API_BASE_URL,
+    gameId: CODEPLANT_GAME_ID,
+    getAuthToken,
+    fetch: (input, init) => {
+      if (!getAuthToken()) throw new Error("Session expired.");
+      return fetch(input, {
+        ...init, cache: "no-store", redirect: "error", signal: AbortSignal.timeout(10000)
+      });
+    }
+  });
+  // Use the authenticated response as the authority for the local save namespace.
+  const profile = await sdk.getGameProfile();
+  const userId = profile.user?.id ?? (await sdk.getPlayerProfile()).user.id;
+  if (!userId || typeof userId !== "string" || !Array.isArray(profile.aiCredits) ||
+      (launch.userId && userId !== launch.userId) ||
+      (profile.game !== null && profile.game?.gameId !== CODEPLANT_GAME_ID)) {
+    clearLaunch();
+    throw new Error("Unexpected player or game.");
+  }
+  return { sdk, profile, userId, getAuthToken };
+}

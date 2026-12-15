@@ -1,8 +1,8 @@
-import React, { useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { Play } from "lucide-react";
-
-const INTRO_MESSAGE_VIDEO_URL = "/intro-sm.m4v";
-const INTRO_MESSAGE_POSTER_URL = "/intro-poster.jpg";
+import introMessageUrl from "../../public/intro-sm.m4v";
+import introPosterUrl from "../../public/intro-poster.jpg";
+import { playIntroMusic, useMusicUnavailable } from "../game/audio";
 
 interface MissionBriefingProps {
   compact?: boolean;
@@ -11,23 +11,18 @@ interface MissionBriefingProps {
 export default function MissionBriefing({ compact = false }: MissionBriefingProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [messagePlaying, setMessagePlaying] = useState(false);
+  const [messageFailed, setMessageFailed] = useState(false);
+  const musicUnavailable = useMusicUnavailable();
 
   const playMessage = () => {
-    setMessagePlaying(true);
-    void videoRef.current?.play();
-  };
-
-  const toggleMessage = () => {
     const video = videoRef.current;
     if (!video) return;
-
-    if (video.paused) {
-      setMessagePlaying(true);
-      void video.play();
-    } else {
-      video.pause();
+    if (messageFailed) video.load();
+    setMessageFailed(false);
+    void video.play().catch(() => {
+      setMessageFailed(true);
       setMessagePlaying(false);
-    }
+    });
   };
 
   if (compact) {
@@ -56,11 +51,11 @@ export default function MissionBriefing({ compact = false }: MissionBriefingProp
       <div className="reactor-message-video">
         <video
           ref={videoRef}
-          src={INTRO_MESSAGE_VIDEO_URL}
-          poster={INTRO_MESSAGE_POSTER_URL}
+          src={introMessageUrl}
+          poster={introPosterUrl}
           preload="metadata"
           playsInline
-          onClick={toggleMessage}
+          controls={messagePlaying}
           onPlay={() => setMessagePlaying(true)}
           onPause={() => setMessagePlaying(false)}
           onEnded={() => setMessagePlaying(false)}
@@ -71,7 +66,7 @@ export default function MissionBriefing({ compact = false }: MissionBriefingProp
             type="button"
             className="reactor-message-play"
             onClick={playMessage}
-            aria-label="Play last recorded reactor message"
+            aria-label={messageFailed ? "Retry video" : "Play last recorded reactor message"}
           >
             <span>
               <Play size={22} fill="currentColor" aria-hidden />
@@ -79,6 +74,8 @@ export default function MissionBriefing({ compact = false }: MissionBriefingProp
           </button>
         ) : null}
       </div>
+      {messageFailed && <p role="status">Video unavailable. You can retry or choose a robot.</p>}
+      {musicUnavailable && <button type="button" onClick={playIntroMusic}>Retry music</button>}
     </section>
   );
 }

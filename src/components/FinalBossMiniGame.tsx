@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type PointerEvent } from "react";
 
 type BossPhase = "briefing" | "playing" | "won" | "lost";
 
@@ -75,12 +75,47 @@ const createInitialState = (): BossGameState => ({
   bossBurstTimer: 0
 });
 
-const isControlKey = (key: string): boolean =>
-  key === "ArrowUp" ||
-  key === "ArrowDown" ||
-  key === "ArrowLeft" ||
-  key === "ArrowRight" ||
-  key === " ";
+const gameControls = [
+  { key: "ArrowUp", label: "Move up", text: "↑" },
+  { key: "ArrowLeft", label: "Move left", text: "←" },
+  { key: "ArrowDown", label: "Move down", text: "↓" },
+  { key: "ArrowRight", label: "Move right", text: "→" },
+  { key: " ", label: "Fire foam", text: "Foam" }
+];
+
+// The four ducts fit inside the same 58-unit circle as the collision test.
+// Only the outer group translates when the drone crosses the yard.
+const surgeDrone = (
+  <g className="surge-drone">
+    <ellipse cy="21" rx="49" ry="35" fill="#01070e" opacity="0.56" />
+    <path d="M-34 -24 34 24 M34 -24 -34 24" stroke="#17232e" strokeWidth="19" />
+    <path d="M-34 -24 34 24 M34 -24 -34 24" stroke="#8da5b5" strokeWidth="13" />
+    {[-34, 34].flatMap((x) => [-24, 24].map((y) => (
+      <g key={`${x},${y}`} transform={`translate(${x} ${y})`}>
+        <circle r="15" fill="#0b1824" stroke="url(#drone-alloy)" strokeWidth="3" />
+        <circle r="12" fill="none" stroke="#4fd1c5" strokeWidth="2" />
+        <g className="drone-impeller" style={{ animationDirection: x * y > 0 ? "reverse" : "normal" }}>
+          {[0, 90, 180, 270].map((angle) => (
+            <path key={angle} transform={`rotate(${angle})`} d="M0 0 -1 -10 Q7 -10 6 -6 L2 0Z" />
+          ))}
+        </g>
+        <circle r="3.5" fill="#fff" stroke="#304458" strokeWidth="1.5" />
+      </g>
+    )))}
+    <path
+      className="drone-shell"
+      d="M-13 -51 H13 L20 -43 V-25 L29 -10 V10 L19 25 V42 L9 52 H-9 L-19 42 V25 L-29 10 V-10 L-20 -25 V-43Z"
+    />
+    <path d="M-9 -46 H9 L15 -39 V-27 H-15 V-39Z" fill="#162432" />
+    <path d="M-9 -39 H9 M-9 -33 H9" stroke="#80a2b6" strokeWidth="3" />
+    <path d="M-14 25 H14 V39 L6 47 H-6 L-14 39Z" fill="#122132" />
+    <path d="M-11 28 0 33 11 28 M-11 36 0 41 11 36" fill="none" stroke="#ffbe3b" strokeWidth="4" />
+    <circle r="26" fill="#0d1721" stroke="#9daebd" strokeWidth="2" />
+    <circle r="22" fill="none" stroke="#ffae36" strokeWidth="4" strokeDasharray="18 5" />
+    <circle className="drone-core" r="17" />
+    <path d="M2 -13 -9 2 H-2 L-5 13 9 -3 H2 L6 -13Z" fill="#482413" />
+  </g>
+);
 
 export default function FinalBossMiniGame({
   archiveCount,
@@ -92,8 +127,11 @@ export default function FinalBossMiniGame({
   const [phase, setPhase] = useState<BossPhase>("briefing");
   const [snapshot, setSnapshot] = useState<BossGameState>(createInitialState);
   const arenaRef = useRef<HTMLDivElement | null>(null);
+  const actionRef = useRef<HTMLButtonElement | null>(null);
   const gameRef = useRef<BossGameState>(createInitialState());
   const keysRef = useRef<Set<string>>(new Set());
+  const pointersRef = useRef(new Map<number, string>());
+  const tapsRef = useRef(new Set<string>());
   const animationRef = useRef<number | null>(null);
   const lastFrameRef = useRef<number | null>(null);
   const lastShotRef = useRef(0);
@@ -101,8 +139,25 @@ export default function FinalBossMiniGame({
   const victoryAnnouncedRef = useRef(false);
 
   useEffect(() => {
-    arenaRef.current?.focus();
-  }, []);
+    if (phase === "playing") {
+      arenaRef.current?.focus({ preventScroll: true });
+    } else {
+      actionRef.current?.focus();
+    }
+  }, [phase]);
+
+  const holdControl = (event: PointerEvent<HTMLButtonElement>, key: string) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    pointersRef.current.set(event.pointerId, key);
+    tapsRef.current.add(key);
+    arenaRef.current?.focus({ preventScroll: true });
+  };
+
+  const releaseControl = (event: PointerEvent<HTMLButtonElement>) => {
+    pointersRef.current.delete(event.pointerId);
+  };
 
   useEffect(() => {
     if (phase !== "playing") {
@@ -110,29 +165,36 @@ export default function FinalBossMiniGame({
     }
 
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (!isControlKey(event.key)) return;
+      if (
+        event.altKey || event.metaKey || event.ctrlKey ||
+        (event.target instanceof HTMLButtonElement && event.key === " ") ||
+        !gameControls.some(({ key }) => key === event.key)
+      ) return;
       event.preventDefault();
       keysRef.current.add(event.key);
+      tapsRef.current.add(event.key);
     };
 
     const handleKeyUp = (event: KeyboardEvent) => {
-      if (!isControlKey(event.key)) return;
-      event.preventDefault();
       keysRef.current.delete(event.key);
     };
 
     const clearKeys = () => {
       keysRef.current.clear();
+      pointersRef.current.clear();
+      tapsRef.current.clear();
     };
 
     window.addEventListener("keydown", handleKeyDown);
     window.addEventListener("keyup", handleKeyUp);
     window.addEventListener("blur", clearKeys);
+    document.addEventListener("visibilitychange", clearKeys);
 
     return () => {
       window.removeEventListener("keydown", handleKeyDown);
       window.removeEventListener("keyup", handleKeyUp);
       window.removeEventListener("blur", clearKeys);
+      document.removeEventListener("visibilitychange", clearKeys);
       clearKeys();
     };
   }, [phase]);
@@ -155,12 +217,16 @@ export default function FinalBossMiniGame({
       const next = gameRef.current;
       next.time += dt;
 
+      // Keep short taps for one frame, even if both events preceded this tick.
+      const controls = tapsRef.current;
+      keysRef.current.forEach((key) => controls.add(key));
+      pointersRef.current.forEach((key) => controls.add(key));
       let dx = 0;
       let dy = 0;
-      if (keysRef.current.has("ArrowLeft")) dx -= 1;
-      if (keysRef.current.has("ArrowRight")) dx += 1;
-      if (keysRef.current.has("ArrowUp")) dy -= 1;
-      if (keysRef.current.has("ArrowDown")) dy += 1;
+      if (controls.has("ArrowLeft")) dx -= 1;
+      if (controls.has("ArrowRight")) dx += 1;
+      if (controls.has("ArrowUp")) dy -= 1;
+      if (controls.has("ArrowDown")) dy += 1;
 
       if (dx !== 0 || dy !== 0) {
         const length = Math.hypot(dx, dy);
@@ -177,7 +243,7 @@ export default function FinalBossMiniGame({
       }
 
       if (
-        keysRef.current.has(" ") &&
+        controls.has(" ") &&
         now - lastShotRef.current >= SHOT_COOLDOWN_MS
       ) {
         lastShotRef.current = now;
@@ -191,6 +257,7 @@ export default function FinalBossMiniGame({
         });
       }
 
+      controls.clear();
       next.boss.x = ARENA_WIDTH / 2 + Math.sin(next.time * 1.65) * 260;
       next.boss.y = 92 + Math.sin(next.time * 2.4) * 14;
 
@@ -350,7 +417,6 @@ export default function FinalBossMiniGame({
     lastShotRef.current = 0;
     lastFrameRef.current = null;
     setPhase("playing");
-    window.setTimeout(() => arenaRef.current?.focus(), 0);
   };
 
   const bossHealthPercent = Math.round(
@@ -366,42 +432,46 @@ export default function FinalBossMiniGame({
         className={`final-boss-shell ${phase}`}
         role="dialog"
         aria-modal="true"
-        aria-label="Final radioactive Godzilla battle"
+        aria-label="Surge Drone containment"
       >
         <div className="final-boss-topbar">
           <div>
             <span>Final containment</span>
             <strong>
               {playtest
-                ? "Radioactive Godzilla playtest"
-                : "Radioactive Godzilla breach"}
+                ? "Surge Drone playtest"
+                : "Surge Drone malfunction"}
             </strong>
           </div>
-          {phase === "won" || playtest ? (
-            <button type="button" onClick={onClose}>
-              {phase === "won" ? "Continue" : "Close"}
-            </button>
-          ) : null}
+          <button type="button" onClick={onClose}>
+            {playtest ? "Close" : "Return to maze"}
+          </button>
         </div>
 
         <div
           className="final-boss-arena"
           ref={arenaRef}
-          tabIndex={0}
-          aria-label="Overhead radioactive Godzilla arena"
+          tabIndex={phase === "playing" ? 0 : -1}
+          aria-label="Reactor yard"
         >
           <svg viewBox={`0 0 ${ARENA_WIDTH} ${ARENA_HEIGHT}`} role="img">
+            <title>Surge Drone above the rover in the reactor yard</title>
             <defs>
-              <radialGradient id="kaiju-body" cx="48%" cy="42%" r="64%">
-                <stop offset="0%" stopColor="#c8ffd8" />
-                <stop offset="44%" stopColor="#31c48d" />
-                <stop offset="100%" stopColor="#14532d" />
-              </radialGradient>
-              <linearGradient id="kaiju-breath" x1="0%" x2="0%" y1="0%" y2="100%">
-                <stop offset="0%" stopColor="#d9fff2" stopOpacity="0.88" />
-                <stop offset="54%" stopColor="#4fd1c5" stopOpacity="0.42" />
-                <stop offset="100%" stopColor="#4fd1c5" stopOpacity="0" />
+              <linearGradient id="drone-alloy" x2="0" y2="1">
+                <stop stopColor="#e2f2ff" />
+                <stop offset="0.46" stopColor="#84a3b5" />
+                <stop offset="1" stopColor="#374e63" />
               </linearGradient>
+              <linearGradient id="drone-armor" x2="0" y2="1">
+                <stop stopColor="#fff2ac" />
+                <stop offset="0.28" stopColor="#ffc344" />
+                <stop offset="1" stopColor="#d45b20" />
+              </linearGradient>
+              <radialGradient id="drone-heat">
+                <stop stopColor="#ffffef" />
+                <stop offset="0.48" stopColor="#ffdd67" />
+                <stop offset="1" stopColor="#f65425" />
+              </radialGradient>
               <radialGradient id="player-core" cx="50%" cy="45%" r="62%">
                 <stop offset="0%" stopColor="#e0ffff" />
                 <stop offset="50%" stopColor="#22d3ee" />
@@ -435,44 +505,8 @@ export default function FinalBossMiniGame({
               cy={snapshot.boss.y}
               r={BOSS_RADIUS + 24 + Math.sin(snapshot.time * 9) * 5}
             />
-            <g
-              className="kaiju-boss"
-              transform={`translate(${snapshot.boss.x} ${snapshot.boss.y})`}
-            >
-              <path
-                className="kaiju-tail"
-                d="M -48 30 C -112 54 -142 104 -198 86 C -142 70 -120 28 -62 8"
-              />
-              <ellipse className="kaiju-shadow" cx="2" cy="28" rx="78" ry="52" />
-              <path
-                className="kaiju-breath"
-                d="M -18 62 C -8 122 8 122 18 62 L 68 258 C 34 278 -34 278 -68 258 Z"
-              />
-              <ellipse className="kaiju-body" cx="0" cy="18" rx="54" ry="66" />
-              <path
-                className="kaiju-spines"
-                d="M -10 -52 L 4 -88 L 16 -48 L 31 -76 L 34 -32 L 62 -45 L 47 -11"
-              />
-              <path
-                className="kaiju-arm left"
-                d="M -42 0 C -82 6 -94 40 -70 56 C -54 40 -46 28 -30 20"
-              />
-              <path
-                className="kaiju-arm right"
-                d="M 42 0 C 82 6 94 40 70 56 C 54 40 46 28 30 20"
-              />
-              <ellipse className="kaiju-head" cx="0" cy="-40" rx="39" ry="34" />
-              <path className="kaiju-jaw" d="M -24 -26 C -8 -10 8 -10 24 -26" />
-              <circle className="kaiju-eye" cx="-14" cy="-48" r="4" />
-              <circle className="kaiju-eye" cx="14" cy="-48" r="4" />
-              <path
-                className="kaiju-claw left"
-                d="M -77 54 L -90 68 M -66 58 L -73 74 M -55 58 L -56 73"
-              />
-              <path
-                className="kaiju-claw right"
-                d="M 77 54 L 90 68 M 66 58 L 73 74 M 55 58 L 56 73"
-              />
+            <g transform={`translate(${snapshot.boss.x} ${snapshot.boss.y})`}>
+              {surgeDrone}
             </g>
             {snapshot.shots.map((shot) => (
               <circle
@@ -519,23 +553,16 @@ export default function FinalBossMiniGame({
                 <>
                   <span>
                     {playtest
-                      ? "Playtest simulation"
+                      ? "Practice only · progress unchanged"
                       : `${archiveCount}/${requiredCount} records synchronized`}
                   </span>
-                  <h2>Radioactive Godzilla sighted</h2>
+                  <h2>Cool the Surge Drone</h2>
                   <p>
-                    {playtest
-                      ? "Run the final encounter directly without changing archive progress or clearing the campaign."
-                      : "The completed archive has exposed the final reactor threat. Drive through the yard and foam Godzilla's surge before the last mission report can transmit."}
+                    A faulty containment drone is overheating above the reactor yard.
+                    Dodge the orange bursts and spray the drone with foam until its heat reaches zero.
                   </p>
-                  <div className="final-boss-controls" aria-hidden>
-                    <i>↑</i>
-                    <i>←</i>
-                    <i>↓</i>
-                    <i>→</i>
-                    <b />
-                  </div>
-                  <button type="button" onClick={startRun}>
+                  <p>Use the arrow keys to move and hold Space to fire. On touchscreens, hold a direction and Foam together.</p>
+                  <button ref={actionRef} type="button" onClick={startRun}>
                     Engage core
                   </button>
                 </>
@@ -543,12 +570,12 @@ export default function FinalBossMiniGame({
               {phase === "lost" ? (
                 <>
                   <span>Containment failed</span>
-                  <h2>Godzilla broke containment</h2>
+                  <h2>Rover offline</h2>
                   <p>
-                    The reactor yard is still unstable. Re-enter the overhead
-                    arena and keep rapid pressure on the radioactive target.
+                    The Surge Drone is still overheating. Keep moving sideways
+                    and use foam to intercept the orange bursts.
                   </p>
-                  <button type="button" onClick={startRun}>
+                  <button ref={actionRef} type="button" onClick={startRun}>
                     Retry battle
                   </button>
                 </>
@@ -559,10 +586,10 @@ export default function FinalBossMiniGame({
                   <h2>{playtest ? "Playtest cleared" : "Reactor Logic cleared"}</h2>
                   <p>
                     {playtest
-                      ? "The final boss run is working. Campaign completion was not changed."
-                      : "Twenty-five records are sealed, the archive is complete, and radioactive Godzilla has been neutralized."}
+                      ? "You cooled the Surge Drone. Your campaign progress is unchanged."
+                      : "The Surge Drone has cooled down. The reactor yard is stable and all 25 records are archived."}
                   </p>
-                  <button type="button" onClick={onClose}>
+                  <button ref={actionRef} type="button" onClick={onClose}>
                     Continue
                   </button>
                 </>
@@ -571,15 +598,37 @@ export default function FinalBossMiniGame({
           ) : null}
         </div>
 
-        <div className="final-boss-hud" aria-live="polite">
+        {phase === "playing" && (
+          <div className="final-boss-controls" role="group" aria-label="Battle controls">
+            {gameControls.map(({ key, label, text }) => (
+              <button
+                key={key}
+                type="button"
+                aria-label={label}
+                data-control={key === " " ? "foam" : key}
+                onPointerDown={(event) => holdControl(event, key)}
+                onPointerUp={releaseControl}
+                onPointerCancel={releaseControl}
+                onLostPointerCapture={releaseControl}
+                onContextMenu={(event) => event.preventDefault()}
+                onClick={(event) => {
+                  if (event.detail === 0) tapsRef.current.add(key);
+                }}
+              >
+                {text}
+              </button>
+            ))}
+          </div>
+        )}
+        <div className="final-boss-hud">
           <div>
-            <span>Godzilla</span>
-            <meter min={0} max={100} value={bossHealthPercent} />
+            <span>Heat</span>
+            <meter aria-label="Surge Drone heat" min={0} max={100} value={bossHealthPercent} />
             <strong>{bossHealthPercent}%</strong>
           </div>
           <div>
             <span>Integrity</span>
-            <meter min={0} max={100} value={integrityPercent} />
+            <meter aria-label="Robot integrity" min={0} max={100} value={integrityPercent} />
             <strong>{integrityPercent}%</strong>
           </div>
           <div>

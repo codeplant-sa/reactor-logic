@@ -78,6 +78,7 @@ export interface Maze {
   extraction: Position;
   hotspots: Hotspot[];
   parActions: number;
+  parBlocks: number;
   seed: string;
   baseRadiation: number;
   initialFoam: number;

@@ -47,14 +47,19 @@ export default function Preloader({
           Load the control modules, seal fictional radiation hotspots with
           stabilizing foam, then route the robot to extraction.
         </p>
-        <div className="preloader-progress" role="progressbar" aria-valuenow={progress} aria-valuemin={0} aria-valuemax={100}>
+        <div className="preloader-progress" role="progressbar" aria-label="Briefing assets" aria-valuenow={progress} aria-valuemin={0} aria-valuemax={100}>
           <span style={{ width: `${progress}%` }} />
         </div>
         <div className="preloader-status">
           <span>{error ? "Asset check needs attention" : ready ? "Assets ready" : label}</span>
           <strong>{progress}%</strong>
         </div>
-        {error ? <p className="preloader-error">{error}</p> : null}
+        {error ? (
+          <>
+            <p className="preloader-error" role="alert">{error}</p>
+            <button type="button" onClick={() => window.location.reload()}>Retry loading</button>
+          </>
+        ) : null}
         <button type="button" disabled={!ready} onClick={onEnter}>
           Begin briefing
         </button>

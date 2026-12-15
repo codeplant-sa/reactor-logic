@@ -1,5 +1,5 @@
-import React from "react";
 import { Bot, CheckCircle2, Gauge, ShieldAlert } from "lucide-react";
+import { SEAL_RECOVERY_TICKS } from "../game/interpreter";
 import { ROBOTS } from "../game/robots";
 import { RobotConfig } from "../game/types";
 
@@ -28,10 +28,10 @@ export default function RobotSelect({ onSelect }: RobotSelectProps) {
             from spreading.
           </p>
           <p>
-            You are not a trained nuclear operator. You are a gamer selected for
-            the mission because your exceptional control skills, pattern reading,
-            and split-second routing decisions give the robot its best chance of
-            reaching the shutdown points.
+            Program your robot to seal each orange hotspot with foam, then
+            reach the green exit. Moving, turning and deploying foam spend
+            ticks. Each seal restores up to {SEAL_RECOVERY_TICKS} ticks.
+            Take as long as you need to plan and debug.
           </p>
         </article>
         {ROBOTS.map((robot) => (
@@ -63,7 +63,7 @@ export default function RobotSelect({ onSelect }: RobotSelectProps) {
               <div>
                 <dt>
                   <Gauge size={14} />
-                  Costs
+                  Tick costs
                 </dt>
                 <dd>
                   Move {robot.moveCost}, turn {robot.turnCost}, foam {robot.deployCost}

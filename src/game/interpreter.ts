@@ -1,12 +1,12 @@
-import { blockDefinitions } from "./blocks";
+import { blockDefinitions, normalizeRepeatCount } from "./blocks";
 import {
   getNextPosition,
-  isWall,
+  isBlocked,
   positionKey,
   samePosition,
   turnLeft,
   turnRight
-} from "./mazeGenerator";
+} from "./grid";
 import {
   ConditionType,
   CounterOperator,
@@ -14,11 +14,13 @@ import {
   ExecutionRuntime,
   GameState,
   InterpreterResult,
-  ProgramBlock
+  PrimitiveAction,
+  ProgramBlock,
+  RobotConfig
 } from "./types";
 
 const MAX_INSTRUCTIONS = 25000;
-const FOAM_TIME_RECOVERY_SECONDS = 90;
+export const SEAL_RECOVERY_TICKS = 3;
 
 const cloneFrame = (frame: ExecutionFrame): ExecutionFrame => ({ ...frame });
 
@@ -29,6 +31,13 @@ const log = (state: GameState, message: string): GameState => ({
 
 const hotspotCountLeft = (state: GameState): number =>
   state.hotspots.filter((hotspot) => !hotspot.sealed).length;
+
+export const isBlockedAhead = (state: GameState): boolean =>
+  isBlocked(
+    state.maze,
+    getNextPosition(state.position, state.facing),
+    state.hotspots.some((hotspot) => !hotspot.sealed)
+  );
 
 const getTileMemoryCount = (state: GameState, position: { x: number; y: number }): number =>
   Math.min(2, Math.max(0, state.memory[positionKey(position)] ?? 0));
@@ -113,13 +122,14 @@ export const evaluateCondition = (state: GameState, block: ProgramBlock): boolea
   const condition = block.params.condition as ConditionType | undefined;
   const nextPosition = getNextPosition(state.position, state.facing);
   const currentMemoryCount = getTileMemoryCount(state, state.position);
-  const aheadMemoryCount = isWall(state.maze, nextPosition)
+  const blocked = isBlockedAhead(state);
+  const aheadMemoryCount = blocked
     ? -1
     : getTileMemoryCount(state, nextPosition);
 
   switch (condition) {
     case "wall_ahead":
-      return isWall(state.maze, nextPosition);
+      return blocked;
     case "bumped_wall":
       return state.lastMoveHitWall;
     case "on_hotspot":
@@ -163,54 +173,38 @@ export const evaluateCondition = (state: GameState, block: ProgramBlock): boolea
   }
 };
 
-const spendPrimitiveAction = (state: GameState): GameState => ({
-  ...state,
-  plantRadiation: Math.max(0, state.plantRadiation + 1),
-  actionsUsed: state.actionsUsed + 1
-});
+const budgetExhausted = (state: GameState): GameState =>
+  fail({ ...state, meltdownTicks: 0 }, "Reactor budget exhausted. Try a shorter route.");
 
-const afterPositionChange = (state: GameState): GameState => {
-  if (state.executionStatus === "failed") {
-    return state;
-  }
-
-  if (samePosition(state.position, state.maze.extraction)) {
-    const remaining = hotspotCountLeft(state);
-    if (remaining > 0) {
-      return fail(state, `Extraction reached, but ${remaining} hotspots remain.`);
-    }
-    return succeed(state);
-  }
-
-  return state;
+export const actionCost = (robot: RobotConfig, action: PrimitiveAction): number => {
+  if (action === "moveForward") return robot.moveCost;
+  if (action === "deployFoam") return robot.deployCost;
+  return robot.turnCost;
 };
 
-const executePrimitive = (state: GameState, block: ProgramBlock): GameState => {
-  switch (block.type) {
+const executePrimitive = (state: GameState, action: PrimitiveAction): GameState => {
+  if (action === "deployFoam" && state.foamCharges <= 0) {
+    return fail(state, "No foam remaining.");
+  }
+
+  const cost = actionCost(state.robot, action);
+  if (state.meltdownTicks < cost) return budgetExhausted(state);
+
+  let next: GameState = {
+    ...state,
+    meltdownTicks: state.meltdownTicks - cost,
+    plantRadiation: state.plantRadiation + 1,
+    actionsUsed: state.actionsUsed + 1
+  };
+  switch (action) {
     case "moveForward": {
-      let next = spendPrimitiveAction(state);
-
       const target = getNextPosition(next.position, next.facing);
-      if (isWall(next.maze, target)) {
+      if (isBlockedAhead(next)) {
         return log(
-          {
-            ...next,
-            lastMoveHitWall: true
-          },
-          `Bumper contact. ${next.robot.callSign} stayed in place.`
-        );
-      }
-
-      if (
-        samePosition(target, next.maze.extraction) &&
-        hotspotCountLeft(next) > 0
-      ) {
-        return log(
-          {
-            ...next,
-            lastMoveHitWall: true
-          },
-          `Extraction gate locked. ${hotspotCountLeft(next)} hotspots remain.`
+          { ...next, lastMoveHitWall: true },
+          samePosition(target, next.maze.extraction)
+            ? `Extraction gate locked. ${hotspotCountLeft(next)} hotspots remain.`
+            : `Bumper contact. ${next.robot.callSign} stayed in place.`
         );
       }
 
@@ -223,37 +217,27 @@ const executePrimitive = (state: GameState, block: ProgramBlock): GameState => {
         },
         `${next.robot.callSign} moved to ${target.x}, ${target.y}.`
       );
-      return afterPositionChange(next);
+      return samePosition(target, next.maze.extraction) ? succeed(next) : next;
     }
     case "turnLeft": {
-      let next = spendPrimitiveAction(state);
-      next = log(
+      return log(
         {
           ...next,
           facing: turnLeft(next.facing)
         },
         `${next.robot.callSign} turned left.`
       );
-      return next;
     }
     case "turnRight": {
-      let next = spendPrimitiveAction(state);
-      next = log(
+      return log(
         {
           ...next,
           facing: turnRight(next.facing)
         },
         `${next.robot.callSign} turned right.`
       );
-      return next;
     }
     case "deployFoam": {
-      if (state.foamCharges <= 0) {
-        return fail(state, "No foam remaining.");
-      }
-
-      let next = spendPrimitiveAction(state);
-
       const hotspotIndex = next.hotspots.findIndex(
         (hotspot) => !hotspot.sealed && samePosition(hotspot.position, next.position)
       );
@@ -277,7 +261,7 @@ const executePrimitive = (state: GameState, block: ProgramBlock): GameState => {
             hotspots: updatedHotspots,
             meltdownTicks: Math.min(
               next.meltdownLimit,
-              next.meltdownTicks + FOAM_TIME_RECOVERY_SECONDS
+              next.meltdownTicks + SEAL_RECOVERY_TICKS
             ),
             plantRadiation: Math.max(0, next.plantRadiation - reduction),
             radiationReduced: next.radiationReduced + reduction
@@ -300,8 +284,6 @@ const executePrimitive = (state: GameState, block: ProgramBlock): GameState => {
       }
       return next;
     }
-    default:
-      return fail(state, `Unknown primitive block: ${block.type}`);
   }
 };
 
@@ -426,7 +408,13 @@ export const executeNextInstruction = (
 
     if (definition.interpreter.kind === "primitive") {
       frame.index += 1;
-      nextState = executePrimitive(nextState, block);
+      nextState = executePrimitive(nextState, definition.interpreter.action);
+      // Spending the final tick may still complete extraction or recover ticks at a seal.
+      if (nextState.meltdownTicks === 0 &&
+          nextState.executionStatus !== "success" &&
+          nextState.executionStatus !== "failed") {
+        nextState = budgetExhausted(nextState);
+      }
       break;
     }
 
@@ -437,7 +425,7 @@ export const executeNextInstruction = (
     }
 
     if (block.type === "repeat") {
-      const count = Math.max(0, Math.min(99, Number(block.params.count ?? 0)));
+      const count = normalizeRepeatCount(block.params.count);
       frame.index += 1;
       if (count > 0) {
         nextRuntime.frames.push({

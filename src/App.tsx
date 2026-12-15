@@ -25,7 +25,7 @@ import {
 import AiCopilot from "./components/AiCopilot";
 import CodePreview from "./components/CodePreview";
 import FinalBossMiniGame from "./components/FinalBossMiniGame";
-import GameScene, { CameraViewMode } from "./components/GameScene";
+import GameScene, { type CameraViewMode } from "./components/GameScene";
 import HUD from "./components/HUD";
 import MiniMap from "./components/MiniMap";
 import MissionBriefing from "./components/MissionBriefing";
@@ -33,8 +33,14 @@ import ProgramEditor from "./components/ProgramEditor";
 import Preloader from "./components/Preloader";
 import RobotSelect from "./components/RobotSelect";
 import type { CliCommand } from "./components/CommandTerminal";
-import { getCodeplantClient, type CodeplantClient } from "./lib/codeplant";
+import { canRetryProfile, clearLaunch, connectPlayer, type PlayerConnection } from "./lib/codeplant";
+import { createRoundRecorder } from "./lib/rounds";
+import { createSaveStore, missionDraft } from "./lib/saves";
+import { advance, emptyExecution, nextRewardKey, queueCli } from "./game/attempt";
+import { chooseStartFacing, createGameState } from "./game/mission";
+import { requestCopilot } from "./game/copilotClient";
 import {
+  useMusicUnavailable,
   isBackgroundMusicMuted,
   playIntroMusic,
   playBackgroundMusic,
@@ -42,67 +48,30 @@ import {
   stopIntroMusic,
   stopBackgroundMusic
 } from "./game/audio";
-import {
-  blockDefinitions,
-  CONDITION_OPTIONS,
-  countBlocks,
-  createBlock,
-  programToPseudoCode
-} from "./game/blocks";
-import type {
-  CopilotMode,
-  CopilotProgramBlock,
-  CopilotResponse,
-  CopilotSnapshot
-} from "./game/copilot";
-import { executeNextInstruction, createExecutionRuntime } from "./game/interpreter";
+import { countBlocks } from "./game/blocks";
+import type { CopilotMode, CopilotResponse } from "./game/copilot";
+import { isBlockedAhead } from "./game/interpreter";
 import {
   HISTORICAL_FACTS,
   getNextHistoricalFact,
   type HistoricalFact
 } from "./game/historicalFacts";
 import { preloadGameAssets, PreloadProgress } from "./game/preloadAssets";
-import { planShortestPath } from "./game/routePlanner";
-import {
-  buildTrainingProgram,
-  generateMaze,
-  getNextPosition,
-  isWall,
-  positionKey,
-  samePosition
-} from "./game/mazeGenerator";
+import { buildTrainingProgram, getNextPosition, positionKey, samePosition } from "./game/mazeGenerator";
 import { calculateScore } from "./game/scoring";
-import {
-  ChildSlot,
-  Direction,
-  ExecutionRuntime,
-  GameState,
-  ProgramBlock,
-  RobotConfig
-} from "./game/types";
+import type { GameState, ProgramBlock, RobotConfig } from "./game/types";
 import { getRobotById } from "./game/robots";
 import {
-  CodeplantGameSdkApiError,
-  createCodeplantIdempotencyKey,
   summarizeAICredits,
   type CodeplantAICreditSummary
 } from "./sdk";
 
 const GITHUB_REPO_URL = "https://github.com/codeplant-sa/reactor-logic";
-const START_FACING_PREFERENCE: Direction[] = ["east", "south", "north", "west"];
 const TRAINING_LEVEL_COUNT = 3;
 const FIRST_GENERATED_LEVEL = TRAINING_LEVEL_COUNT + 1;
 const VICTORY_SUMMARY_DELAY_MS = 1800;
 const LEVEL_TRANSITION_DELAY_MS = 1450;
-const MISSION_DURATION_SECONDS = 15 * 60;
 const RUN_STEP_INTERVAL_MS = 100;
-const TRAINING_COMPLETE_STORAGE_KEY = "reactor-logic.training-complete";
-const TRAINING_DISABLED_STORAGE_KEY = "reactor-logic.training-disabled";
-const HISTORICAL_ARCHIVE_STORAGE_KEY = "reactor-logic.historical-archive";
-const FINAL_BOSS_COMPLETE_STORAGE_KEY = "reactor-logic.final-boss-complete";
-const ACTIVE_MISSION_STORAGE_KEY = "reactor-logic.active-mission";
-const SAVED_PROGRAM_STORAGE_PREFIX = "reactor-logic.saved-program";
-const SAVED_PROGRAM_STORAGE_VERSION = 1;
 const COPILOT_FLOAT_STORAGE_KEY = "reactor-logic.copilot-float";
 const COPILOT_FLOAT_MARGIN = 12;
 const COPILOT_FLOAT_WIDTH = 390;
@@ -110,9 +79,8 @@ const COPILOT_FLOAT_DEFAULT_HEIGHT = 340;
 const COPILOT_FLOAT_MIN_VISIBLE_HEIGHT = 160;
 const PINNED_MINIMAP_STORAGE_KEY = "reactor-logic.pinned-minimap";
 const PINNED_MINIMAP_MARGIN = 10;
-const FINAL_BOSS_FACT_TARGET = 25;
+const FINAL_BOSS_FACT_TARGET = HISTORICAL_FACTS.length;
 const CODEPLANT_PROFILE_SYNC_DELAY_MS = 900;
-const CODEPLANT_ROUND_CHECKPOINT_ACTION_INTERVAL = 5;
 
 interface CopilotFloatState {
   x: number;
@@ -125,49 +93,12 @@ interface OverlayPosition {
   y: number;
 }
 
-interface HistoricalHotspotMonitor {
-  gameKey: string;
-  sealedIds: Set<string>;
-}
-
-interface HistoricalPauseState {
-  gameKey: string;
-  resumeAfterDismiss: boolean;
-}
-
-interface ActiveCodeplantRound {
-  gameKey: string;
-  status: "starting" | "started" | "ending" | "ended";
-  roundId?: string;
-  promise?: Promise<string | undefined>;
-}
-
-interface CodeplantRoundCheckpoint {
-  gameKey: string;
-  actionsUsed: number;
-  sealedCount: number;
-}
-
-interface StoredMissionDescriptor {
-  robotId: string;
-  level: number;
-  seed: string;
-}
-
-interface RestoredMission {
-  robot: RobotConfig;
-  game: GameState;
-  level: number;
-  seedDraft: string;
-}
-
 type MissionTrayTabId =
   | "briefing"
   | "intel"
   | "code"
   | "tools";
 
-type ExecutionMode = "program" | "cli";
 type FinalBossMode = "campaign" | "playtest";
 
 interface MissionTrayTab {
@@ -319,340 +250,12 @@ const writeCopilotFloatState = (state: CopilotFloatState) => {
   }
 };
 
-const readTrainingComplete = (): boolean => {
-  try {
-    return window.localStorage.getItem(TRAINING_COMPLETE_STORAGE_KEY) === "true";
-  } catch {
-    return false;
-  }
-};
-
-const writeTrainingComplete = () => {
-  try {
-    window.localStorage.setItem(TRAINING_COMPLETE_STORAGE_KEY, "true");
-  } catch {
-    // Local storage can be unavailable in private browsing or locked-down embeds.
-  }
-};
-
-const readTrainingDisabled = (): boolean => {
-  try {
-    return window.localStorage.getItem(TRAINING_DISABLED_STORAGE_KEY) === "true";
-  } catch {
-    return false;
-  }
-};
-
-const writeTrainingDisabled = (disabled: boolean) => {
-  try {
-    window.localStorage.setItem(
-      TRAINING_DISABLED_STORAGE_KEY,
-      disabled ? "true" : "false"
-    );
-  } catch {
-    // Local storage can be unavailable in private browsing or locked-down embeds.
-  }
-};
-
-const sortFactIdsByUnlockOrder = (factIds: number[]): number[] => {
-  const order = new Map(
-    HISTORICAL_FACTS.map((fact) => [fact.id, fact.unlockOrder])
-  );
-  return [...factIds].sort((left, right) => {
-    const leftOrder = order.get(left) ?? Number.MAX_SAFE_INTEGER;
-    const rightOrder = order.get(right) ?? Number.MAX_SAFE_INTEGER;
-    return leftOrder - rightOrder;
-  });
-};
-
-const readUnlockedHistoricalFactIds = (): number[] => {
-  try {
-    const raw = window.localStorage.getItem(HISTORICAL_ARCHIVE_STORAGE_KEY);
-    if (!raw) return [];
-
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-
-    const validFactIds = new Set(HISTORICAL_FACTS.map((fact) => fact.id));
-    const cleaned = parsed.filter(
-      (factId): factId is number =>
-        typeof factId === "number" &&
-        Number.isInteger(factId) &&
-        validFactIds.has(factId)
-    );
-
-    return sortFactIdsByUnlockOrder([...new Set(cleaned)]);
-  } catch {
-    return [];
-  }
-};
-
-const writeUnlockedHistoricalFactIds = (factIds: number[]) => {
-  try {
-    window.localStorage.setItem(
-      HISTORICAL_ARCHIVE_STORAGE_KEY,
-      JSON.stringify(sortFactIdsByUnlockOrder(factIds))
-    );
-  } catch {
-    // Local storage can be unavailable in private browsing or locked-down embeds.
-  }
-};
-
-const readFinalBossComplete = (): boolean => {
-  try {
-    return window.localStorage.getItem(FINAL_BOSS_COMPLETE_STORAGE_KEY) === "true";
-  } catch {
-    return false;
-  }
-};
-
 const readTeacherMode = (): boolean => {
   try {
     return new URLSearchParams(window.location.search).get("mode") === "teacher";
   } catch {
     return false;
   }
-};
-
-const writeFinalBossComplete = () => {
-  try {
-    window.localStorage.setItem(FINAL_BOSS_COMPLETE_STORAGE_KEY, "true");
-  } catch {
-    // Local storage can be unavailable in private browsing or locked-down embeds.
-  }
-};
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
-
-const getMissionDescriptor = (state: GameState): StoredMissionDescriptor => ({
-  robotId: state.robot.id,
-  level: state.level,
-  seed: state.seed
-});
-
-const getSavedProgramStorageKey = ({
-  robotId,
-  level,
-  seed
-}: StoredMissionDescriptor): string =>
-  `${SAVED_PROGRAM_STORAGE_PREFIX}.v${SAVED_PROGRAM_STORAGE_VERSION}.${robotId}.${level}.${encodeURIComponent(seed)}`;
-
-const readActiveMissionDescriptor = (): StoredMissionDescriptor | null => {
-  try {
-    const raw = window.localStorage.getItem(ACTIVE_MISSION_STORAGE_KEY);
-    if (!raw) return null;
-
-    const parsed = JSON.parse(raw);
-    if (!isRecord(parsed)) return null;
-
-    const { robotId, level, seed } = parsed;
-    if (
-      typeof robotId !== "string" ||
-      typeof seed !== "string" ||
-      typeof level !== "number" ||
-      !Number.isInteger(level) ||
-      level < 1
-    ) {
-      return null;
-    }
-
-    return { robotId, level, seed };
-  } catch {
-    return null;
-  }
-};
-
-const writeActiveMissionDescriptor = (descriptor: StoredMissionDescriptor) => {
-  try {
-    window.localStorage.setItem(
-      ACTIVE_MISSION_STORAGE_KEY,
-      JSON.stringify(descriptor)
-    );
-  } catch {
-    // Local storage can be unavailable in private browsing or locked-down embeds.
-  }
-};
-
-const clearActiveMissionDescriptor = () => {
-  try {
-    window.localStorage.removeItem(ACTIVE_MISSION_STORAGE_KEY);
-  } catch {
-    // Local storage can be unavailable in private browsing or locked-down embeds.
-  }
-};
-
-const sanitizeProgramParams = (
-  value: unknown
-): ProgramBlock["params"] => {
-  if (!isRecord(value)) return {};
-
-  return Object.fromEntries(
-    Object.entries(value).filter(
-      (entry): entry is [string, string | number | boolean] => {
-        const [, paramValue] = entry;
-        return (
-          typeof paramValue === "string" ||
-          typeof paramValue === "boolean" ||
-          (typeof paramValue === "number" && Number.isFinite(paramValue))
-        );
-      }
-    )
-  );
-};
-
-const sanitizeProgramBlock = (value: unknown): ProgramBlock | null => {
-  if (!isRecord(value)) return null;
-
-  const { id, type } = value;
-  if (
-    typeof id !== "string" ||
-    id.length === 0 ||
-    typeof type !== "string" ||
-    !blockDefinitions[type]
-  ) {
-    return null;
-  }
-
-  const definition = blockDefinitions[type];
-  const params = sanitizeProgramParams(value.params);
-  const children = isRecord(value.children) ? value.children : undefined;
-  const sanitizedChildren: ProgramBlock["children"] = {};
-
-  definition.childSlots?.forEach((slot: ChildSlot) => {
-    const rawChildren = children?.[slot];
-    if (!Array.isArray(rawChildren)) return;
-
-    sanitizedChildren[slot] = rawChildren
-      .map(sanitizeProgramBlock)
-      .filter((block): block is ProgramBlock => Boolean(block));
-  });
-
-  return {
-    id,
-    type,
-    params,
-    children:
-      Object.keys(sanitizedChildren).length > 0
-        ? sanitizedChildren
-        : undefined
-  };
-};
-
-const readSavedProgram = (
-  descriptor: StoredMissionDescriptor
-): ProgramBlock[] | null => {
-  try {
-    const raw = window.localStorage.getItem(
-      getSavedProgramStorageKey(descriptor)
-    );
-    if (!raw) return null;
-
-    const parsed = JSON.parse(raw);
-    const rawProgram = Array.isArray(parsed)
-      ? parsed
-      : isRecord(parsed) && Array.isArray(parsed.program)
-        ? parsed.program
-        : null;
-    if (!rawProgram) return null;
-
-    return rawProgram
-      .map(sanitizeProgramBlock)
-      .filter((block): block is ProgramBlock => Boolean(block));
-  } catch {
-    return null;
-  }
-};
-
-const writeSavedProgram = (
-  descriptor: StoredMissionDescriptor,
-  program: ProgramBlock[]
-) => {
-  try {
-    const storageKey = getSavedProgramStorageKey(descriptor);
-    if (program.length === 0) {
-      window.localStorage.removeItem(storageKey);
-      return;
-    }
-
-    window.localStorage.setItem(
-      storageKey,
-      JSON.stringify({
-        version: SAVED_PROGRAM_STORAGE_VERSION,
-        updatedAt: Date.now(),
-        program
-      })
-    );
-  } catch {
-    // Local storage can be unavailable in private browsing or locked-down embeds.
-  }
-};
-
-const writeSavedProgramForState = (state: GameState) => {
-  const descriptor = getMissionDescriptor(state);
-  writeActiveMissionDescriptor(descriptor);
-  writeSavedProgram(descriptor, state.program);
-};
-
-const getHistoricalGameKey = (state: GameState): string =>
-  `${state.level}:${state.seed}`;
-
-const getCodeplantRoundGameKey = (state: GameState): string =>
-  `${state.robot.id}:${state.level}:${state.seed}`;
-
-const isTerminalExecutionStatus = (
-  status: GameState["executionStatus"]
-): boolean => status === "success" || status === "failed";
-
-const getSealedHotspotCount = (state: GameState): number =>
-  state.hotspots.filter((hotspot) => hotspot.sealed).length;
-
-const getCodeplantRoundState = (state: GameState): Record<string, unknown> => ({
-  level: state.level,
-  seed: state.seed,
-  robotId: state.robot.id,
-  robotCallSign: state.robot.callSign,
-  position: state.position,
-  facing: state.facing,
-  executionStatus: state.executionStatus,
-  actionsUsed: state.actionsUsed,
-  blocksUsed: state.blocksUsed,
-  sealedHotspots: getSealedHotspotCount(state),
-  totalHotspots: state.hotspots.length,
-  foamCharges: state.foamCharges,
-  meltdownTicks: state.meltdownTicks,
-  meltdownLimit: state.meltdownLimit,
-  radiationReduced: Math.round(state.radiationReduced),
-  failureReason: state.failureReason,
-  score: state.score
-    ? {
-        totalScore: state.score.totalScore,
-        stars: state.score.stars
-      }
-    : undefined
-});
-
-const buildCodeplantAchievements = ({
-  trainingComplete,
-  finalBossComplete,
-  unlockedHistoricalFactIds
-}: {
-  trainingComplete: boolean;
-  finalBossComplete: boolean;
-  unlockedHistoricalFactIds: number[];
-}): string[] => {
-  const achievements = new Set<string>();
-
-  if (trainingComplete) achievements.add("training-complete");
-  if (finalBossComplete) achievements.add("final-boss-complete");
-  if (unlockedHistoricalFactIds.length >= FINAL_BOSS_FACT_TARGET) {
-    achievements.add("historical-archive-complete");
-  }
-  unlockedHistoricalFactIds.forEach((factId) =>
-    achievements.add(`historical-record-${factId}`)
-  );
-
-  return [...achievements];
 };
 
 const formatAiTokenCount = (tokens: number): string => {
@@ -665,154 +268,27 @@ const formatAiTokenCount = (tokens: number): string => {
   return `${tokens}`;
 };
 
-const getSealedHotspotIds = (state: GameState): Set<string> =>
-  new Set(
-    state.hotspots
-      .filter((hotspot) => hotspot.sealed)
-      .map((hotspot) => hotspot.id)
-  );
-
-const getStartingLevel = (): number =>
-  readTrainingComplete() || readTrainingDisabled() ? FIRST_GENERATED_LEVEL : 1;
-
-const chooseStartFacing = (maze: GameState["maze"]): Direction =>
-  START_FACING_PREFERENCE.find(
-    (direction) => !isWall(maze, getNextPosition(maze.start, direction))
-  ) ?? "east";
-
-const failFromExplosionTimer = (state: GameState): GameState => ({
-  ...state,
-  meltdownTicks: 0,
-  executionStatus: "failed",
-  failureReason: "Reactor gauge reached explosion threshold.",
-  activeBlockId: undefined,
-  missionLog: [
-    "Explosion threshold reached. Mission failed.",
-    ...state.missionLog
-  ].slice(0, 12)
-});
-
-const formatMissionTime = (seconds: number): string => {
-  const safeSeconds = Math.max(0, Math.ceil(seconds));
-  const minutes = Math.floor(safeSeconds / 60);
-  const remainingSeconds = safeSeconds % 60;
-  return `${minutes}:${remainingSeconds.toString().padStart(2, "0")}`;
-};
-
-const createGameState = (
-  robot: RobotConfig,
-  level: number,
-  seed?: string,
-  program: ProgramBlock[] = []
-): GameState => {
-  const maze = generateMaze(level, seed);
-  const startFacing = chooseStartFacing(maze);
-  const hotspots = maze.hotspots.map((hotspot) => ({ ...hotspot, sealed: false }));
-  const foamCharges = maze.initialFoam + robot.extraFoamCharges;
-  const meltdownLimit = MISSION_DURATION_SECONDS;
-  const meltdownTicks = meltdownLimit;
-  const plantRadiation =
-    maze.baseRadiation +
-    hotspots.reduce((total, hotspot) => total + hotspot.radiationValue, 0);
-
-  const missionLog = [
-    `Level ${level} ready. Seal ${hotspots.length} hotspots, then reach extraction.`
-  ];
-  if (maze.trainingGuide) {
-    missionLog.unshift(`Training mode: ${maze.trainingGuide.focus}.`);
-  }
-
-  return {
-    level,
-    seed: maze.seed,
-    maze,
-    robot,
-    position: maze.start,
-    facing: startFacing,
-    program,
-    variables: { counter: 0 },
-    memory: {},
-    hotspots,
-    foamCharges,
-    meltdownTicks,
-    meltdownLimit,
-    plantRadiation,
-    radiationReduced: 0,
-    actionsUsed: 0,
-    blocksUsed: countBlocks(program),
-    lastMoveHitWall: false,
-    pathTrace: [maze.start],
-    missionLog,
-    executionStatus: "idle"
-  };
-};
-
-const applyProgramToGameState = (
-  state: GameState,
-  program: ProgramBlock[]
-): GameState => ({
-  ...state,
-  program,
-  blocksUsed: countBlocks(program)
-});
-
-const cliActionToBlockType = (action: CliCommand["action"]): string => {
-  switch (action) {
-    case "forward":
-      return "moveForward";
-    case "left":
-      return "turnLeft";
-    case "right":
-      return "turnRight";
-    case "foam":
-      return "deployFoam";
-    default:
-      return "moveForward";
-  }
-};
-
-const createCliExecutionBlocks = (commands: CliCommand[]): ProgramBlock[] =>
-  commands.flatMap((command) =>
-    Array.from({ length: command.repeat }, () =>
-      createBlock(cliActionToBlockType(command.action))
-    )
-  );
-
-const formatCliStepCount = (count: number): string =>
-  `${count} CLI ${count === 1 ? "step" : "steps"}`;
-
-const restoreSavedProgram = (state: GameState): GameState => {
-  const savedProgram = readSavedProgram(getMissionDescriptor(state));
-  return savedProgram === null
-    ? state
-    : applyProgramToGameState(state, savedProgram);
-};
-
-const createRestoredActiveMission = (): RestoredMission | null => {
-  const descriptor = readActiveMissionDescriptor();
-  if (!descriptor) return null;
-
-  try {
-    const robot = getRobotById(descriptor.robotId);
-    const program = readSavedProgram(descriptor) ?? [];
-    const game = createGameState(
-      robot,
-      descriptor.level,
-      descriptor.seed,
-      program
+function useDialogFocus(visible: boolean) {
+  React.useLayoutEffect(() => {
+    if (!visible) return;
+    const dialog = document.querySelector<HTMLElement>(".game-layout [role=dialog]");
+    const overlay = dialog?.parentElement;
+    if (!dialog || !overlay?.parentElement) return;
+    const previous = document.activeElement;
+    const background = Array.from(overlay.parentElement.children).filter(
+      (el): el is HTMLElement => el instanceof HTMLElement && !el.inert && el !== overlay
     );
-
-    return {
-      robot,
-      game,
-      level: game.level,
-      seedDraft: game.seed
+    background.forEach(el => { el.inert = true; });
+    dialog.querySelector<HTMLElement>(".primary-action, .historical-record-footer button, .final-boss-arena")?.focus();
+    return () => {
+      background.forEach(el => { el.inert = false; });
+      if (previous instanceof HTMLElement && previous.isConnected && previous !== document.body) previous.focus();
+      if (document.activeElement === document.body || dialog.contains(document.activeElement)) {
+        document.querySelector<HTMLElement>(".tray-toggle")?.focus();
+      }
     };
-  } catch {
-    clearActiveMissionDescriptor();
-    return null;
-  }
-};
+  }, [visible]);
+}
 
 function ScorePanel({ state }: { state: GameState }) {
   if (!state.score && state.executionStatus !== "failed") {
@@ -855,8 +331,8 @@ function ScorePanel({ state }: { state: GameState }) {
           <dd>{score.blocksUsed}</dd>
         </div>
         <div>
-          <dt>Time left</dt>
-          <dd>{formatMissionTime(score.meltdownTicksRemaining)}</dd>
+          <dt>Ticks left</dt>
+          <dd>{score.meltdownTicksRemaining}</dd>
         </div>
       </dl>
     </section>
@@ -875,7 +351,12 @@ const formatTileMemory = (count: number): string => {
 
 function SensorPanel({ state }: { state: GameState }) {
   if (!state.robot.sensorHints) {
-    return null;
+    return (
+      <section className="tray-panel">
+        <h3>Sensor hints</h3>
+        <p>Deploy Sora Mapper to see live sensor readings. All robots can use condition blocks.</p>
+      </section>
+    );
   }
 
   const next = getNextPosition(state.position, state.facing);
@@ -885,10 +366,10 @@ function SensorPanel({ state }: { state: GameState }) {
   const hotspotAhead = state.hotspots.some(
     (hotspot) => !hotspot.sealed && samePosition(hotspot.position, next)
   );
-  const wallAhead = isWall(state.maze, next);
+  const wallAhead = isBlockedAhead(state);
   const currentMemory = formatTileMemory(getTileMemoryCount(state, state.position));
   const aheadMemory = wallAhead
-    ? "wall"
+    ? "blocked"
     : formatTileMemory(getTileMemoryCount(state, next));
 
   return (
@@ -953,122 +434,6 @@ function TrainingPanel({ state }: { state: GameState }) {
   );
 }
 
-const COPILOT_MAZE_LEGEND: Record<string, string> = {
-  "#": "wall",
-  ".": "open floor",
-  S: "start",
-  E: "extraction",
-  H: "unsealed hotspot",
-  X: "sealed hotspot",
-  R: "robot"
-};
-
-const compactProgramBlock = (block: ProgramBlock): CopilotProgramBlock => ({
-  type: block.type,
-  params: block.params,
-  children: block.children
-    ? Object.fromEntries(
-        Object.entries(block.children).map(([slot, blocks]) => [
-          slot,
-          (blocks ?? []).map(compactProgramBlock)
-        ])
-      )
-    : undefined
-});
-
-const buildCopilotMazeRows = (state: GameState): string[] => {
-  const hotspotsByPosition = new Map(
-    state.hotspots.map((hotspot) => [
-      `${hotspot.position.x},${hotspot.position.y}`,
-      hotspot
-    ])
-  );
-
-  return state.maze.cells.map((row) =>
-    row
-      .map((cell) => {
-        const position = { x: cell.x, y: cell.y };
-        const hotspot = hotspotsByPosition.get(`${cell.x},${cell.y}`);
-
-        if (samePosition(state.position, position)) return "R";
-        if (samePosition(state.maze.start, position)) return "S";
-        if (samePosition(state.maze.extraction, position)) return "E";
-        if (hotspot) return hotspot.sealed ? "X" : "H";
-        return cell.wall ? "#" : ".";
-      })
-      .join("")
-  );
-};
-
-const buildCopilotSnapshot = (state: GameState): CopilotSnapshot => ({
-  level: state.level,
-  seed: state.seed,
-  trainingFocus: state.maze.trainingGuide?.focus,
-  robot: {
-    name: state.robot.name,
-    callSign: state.robot.callSign,
-    position: state.position,
-    facing: state.facing,
-    foamCharges: state.foamCharges,
-    meltdownTicks: state.meltdownTicks,
-    meltdownLimit: state.meltdownLimit,
-    lastMoveHitWall: state.lastMoveHitWall,
-    currentTileMemory: getTileMemoryCount(state, state.position),
-    aheadTileMemory: isWall(state.maze, getNextPosition(state.position, state.facing))
-      ? null
-      : getTileMemoryCount(state, getNextPosition(state.position, state.facing))
-  },
-  mission: {
-    start: state.maze.start,
-    extraction: state.maze.extraction,
-    hotspots: state.hotspots.map((hotspot) => ({
-      id: hotspot.id,
-      position: hotspot.position,
-      sealed: hotspot.sealed,
-      radiationValue: hotspot.radiationValue
-    })),
-    plantRadiation: state.plantRadiation,
-    radiationReduced: state.radiationReduced,
-    actionsUsed: state.actionsUsed,
-    blocksUsed: state.blocksUsed
-  },
-  maze: {
-    width: state.maze.width,
-    height: state.maze.height,
-    legend: COPILOT_MAZE_LEGEND,
-    rows: buildCopilotMazeRows(state)
-  },
-  program: {
-    pseudoCode: programToPseudoCode(state.program),
-    blocks: state.program.map(compactProgramBlock)
-  },
-  shortestPath: planShortestPath(state),
-  availableBlocks: Object.values(blockDefinitions).map((definition) => ({
-    type: definition.type,
-    label: definition.label,
-    description: definition.description,
-    category: definition.category
-  })),
-  availableConditions: CONDITION_OPTIONS.map((condition) => ({
-    type: condition.type,
-    label: condition.label,
-    help: condition.help
-  }))
-});
-
-const readCopilotError = (payload: unknown): string | undefined => {
-  if (
-    typeof payload === "object" &&
-    payload !== null &&
-    !Array.isArray(payload) &&
-    "error" in payload &&
-    typeof payload.error === "string"
-  ) {
-    return payload.error;
-  }
-  return undefined;
-};
-
 function MissionSummaryModal({
   state,
   onContinue,
@@ -1132,8 +497,8 @@ function MissionSummaryModal({
             <dd>{score.blocksUsed}</dd>
           </div>
           <div>
-            <dt>Time left</dt>
-            <dd>{formatMissionTime(score.meltdownTicksRemaining)}</dd>
+            <dt>Ticks left</dt>
+            <dd>{score.meltdownTicksRemaining}</dd>
           </div>
         </dl>
         <div className="summary-actions">
@@ -1274,32 +639,54 @@ function CodePlantCorner() {
 }
 
 export default function App() {
+  const [connection, setConnection] = useState<PlayerConnection | null>();
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    // A question may contain identifying information. Retire the old shared draft.
+    try { window.localStorage.removeItem("reactor-logic.copilot-question"); } catch { /* private mode */ }
+    void connectPlayer().then(setConnection).catch(() => setFailed(true));
+  }, []);
+  if (connection !== undefined) return <Game connection={connection} />;
+  if (failed) {
+    return (
+      <main className="preloader-screen">
+        <section className="preloader-panel" role="alert">
+          <h1>Unable to load your profile</h1>
+          <p>Your saved game has not been changed. Relaunch from Codeplant to reconnect.</p>
+          {canRetryProfile() && <button type="button" onClick={() => window.location.reload()}>Retry profile</button>}
+          <button type="button" onClick={() => { clearLaunch(); setConnection(null); }}>Play as guest</button>
+        </section>
+      </main>
+    );
+  }
+  return <main className="preloader-screen" role="status">Opening mission…</main>;
+}
+
+function Game({ connection }: { connection: PlayerConnection | null }) {
   const [teacherMode] = useState(readTeacherMode);
-  const [initialMission] = useState<RestoredMission | null>(
-    createRestoredActiveMission
-  );
-  const [selectedRobot, setSelectedRobot] = useState<RobotConfig | null>(
-    () => initialMission?.robot ?? null
-  );
-  const [game, setGame] = useState<GameState | null>(
-    () => initialMission?.game ?? null
-  );
-  const [trainingComplete, setTrainingComplete] = useState(readTrainingComplete);
-  const [trainingDisabled, setTrainingDisabled] = useState(readTrainingDisabled);
+  const [saves] = useState(() => createSaveStore(connection));
+  const { initial } = saves;
+  const [syncError, setSyncError] = useState(false);
+  const [rounds] = useState(() => createRoundRecorder(connection?.sdk, () => setSyncError(true)));
+  const [game, setGame] = useState<GameState | null>(() => {
+    const saved = initial.activeMission;
+    return saved ? createGameState(getRobotById(saved.robotId), saved.level, saved.seed, saved.program) : null;
+  });
+  const selectedRobot = game?.robot;
+  const [trainingComplete, setTrainingComplete] = useState(initial.trainingComplete);
+  const [trainingDisabled, setTrainingDisabled] = useState(initial.trainingDisabled);
+  const [savedDraft, setSavedDraft] = useState<ProgramBlock[] | null>(null);
+  const [highScore, setHighScore] = useState(initial.highScore);
   const [assetsReady, setAssetsReady] = useState(false);
   const [briefingEntered, setBriefingEntered] = useState(false);
   const [preloadProgress, setPreloadProgress] = useState<PreloadProgress>({
     loaded: 0,
-    total: 4,
+    total: 2,
     label: "Starting asset check"
   });
   const [preloadError, setPreloadError] = useState<string | undefined>();
-  const [level, setLevel] = useState(
-    () => initialMission?.level ?? getStartingLevel()
-  );
-  const [seedDraft, setSeedDraft] = useState(
-    () => initialMission?.seedDraft ?? ""
-  );
+  const level = game?.level ?? (trainingComplete || trainingDisabled ? FIRST_GENERATED_LEVEL : 1);
+  const [seedDraft, setSeedDraft] = useState(() => game?.seed ?? "");
   const [trayOpen, setTrayOpen] = useState(false);
   const [copilotOpen, setCopilotOpen] = useState(false);
   const [copilotFloat, setCopilotFloat] = useState(readCopilotFloatState);
@@ -1309,14 +696,15 @@ export default function App() {
   const [activeTrayTab, setActiveTrayTab] =
     useState<MissionTrayTabId>("briefing");
   const [unlockedHistoricalFactIds, setUnlockedHistoricalFactIds] = useState(
-    readUnlockedHistoricalFactIds
+    initial.unlockedHistoricalFactIds
   );
+  const [rewardedHotspots, setRewardedHotspots] = useState(initial.rewardedHotspots);
   const [activeHistoricalFact, setActiveHistoricalFact] =
     useState<HistoricalFact | null>(null);
   const [showMissionSummary, setShowMissionSummary] = useState(false);
-  const [finalBossComplete, setFinalBossComplete] = useState(
-    readFinalBossComplete
-  );
+  const [finalBossComplete, setFinalBossComplete] = useState(initial.finalBossComplete);
+  const [finalBossUnlocked, setFinalBossUnlocked] = useState(initial.finalBossUnlocked);
+  const [mapOnly, setMapOnly] = useState(false);
   const [finalBossMode, setFinalBossMode] = useState<FinalBossMode | null>(null);
   const [levelTransitionLabel, setLevelTransitionLabel] = useState<string | null>(
     null
@@ -1324,20 +712,13 @@ export default function App() {
   const [mapPinned, setMapPinned] = useState(true);
   const [cameraViewMode, setCameraViewMode] = useState<CameraViewMode>("robot");
   const [musicMuted, setMusicMuted] = useState(isBackgroundMusicMuted());
-  const [aiCreditSummary, setAiCreditSummary] =
-    useState<CodeplantAICreditSummary | null>(null);
-  const codeplantClientRef = useRef<CodeplantClient | null>(null);
-  const codeplantRoundRef = useRef<ActiveCodeplantRound | null>(null);
-  const codeplantHighScoreRef = useRef<number | undefined>();
-  const codeplantProfileSyncTimerRef = useRef<number | null>(null);
-  const codeplantCheckpointRef = useRef<CodeplantRoundCheckpoint | null>(null);
-  const runtimeRef = useRef<ExecutionRuntime | null>(null);
-  const cliQueueRef = useRef<ProgramBlock[]>([]);
-  const executionModeRef = useRef<ExecutionMode | null>(null);
+  const musicUnavailable = useMusicUnavailable();
+  const [aiCreditSummary, setAiCreditSummary] = useState<CodeplantAICreditSummary | null>(
+    () => connection ? summarizeAICredits(connection.profile.aiCredits) : null
+  );
+  const execution = useRef(emptyExecution());
   const levelTransitionTimerRef = useRef<number | null>(null);
-  const historicalPauseRef = useRef<HistoricalPauseState | null>(null);
-  const historicalHotspotMonitorRef =
-    useRef<HistoricalHotspotMonitor | null>(null);
+  const resumeAfterRecord = useRef(false);
   const playfieldRef = useRef<HTMLElement | null>(null);
   const pinnedMinimapRef = useRef<HTMLDivElement | null>(null);
   const pinnedMinimapDragRef = useRef<{
@@ -1351,304 +732,17 @@ export default function App() {
     offsetX: number;
     offsetY: number;
   } | null>(null);
-  const finalBossUnlocked =
-    unlockedHistoricalFactIds.length >= FINAL_BOSS_FACT_TARGET;
-
-  const getCodeplant = useCallback(async (): Promise<CodeplantClient> => {
-    if (codeplantClientRef.current) {
-      return codeplantClientRef.current;
-    }
-
-    const client = await getCodeplantClient();
-    codeplantClientRef.current = client;
-    return client;
-  }, []);
+  useDialogFocus(Boolean(activeHistoricalFact || finalBossMode || showMissionSummary));
 
   const updateCodeplantCredits = useCallback(
-    (aiCredits: Parameters<typeof summarizeAICredits>[0]) => {
-      setAiCreditSummary(summarizeAICredits(aiCredits));
-    },
+    (credits: Parameters<typeof summarizeAICredits>[0]) => setAiCreditSummary(summarizeAICredits(credits)),
     []
   );
 
-  const buildCodeplantProfileState = useCallback(
-    (state: GameState | null = game): Record<string, unknown> => ({
-      version: 1,
-      trainingComplete,
-      trainingDisabled,
-      finalBossComplete,
-      unlockedHistoricalFactIds,
-      activeMission: state
-        ? {
-            ...getMissionDescriptor(state),
-            executionStatus: state.executionStatus,
-            program: state.program,
-            score: state.score?.totalScore
-          }
-        : null
-    }),
-    [
-      finalBossComplete,
-      game,
-      trainingComplete,
-      trainingDisabled,
-      unlockedHistoricalFactIds
-    ]
-  );
+  useEffect(() => connection?.sdk.onProfileChange(event => updateCodeplantCredits(event.aiCredits)),
+    [connection, updateCodeplantCredits]);
 
-  const syncCodeplantGameProfile = useCallback(
-    async (state: GameState | null = game) => {
-      const client = await getCodeplant();
-      if (!client.getAuthToken()) {
-        return;
-      }
-
-      const score =
-        state?.executionStatus === "success"
-          ? (state.score ?? calculateScore(state)).totalScore
-          : undefined;
-      const currentHighScore = codeplantHighScoreRef.current ?? 0;
-      const highScore =
-        score !== undefined && score > currentHighScore ? score : undefined;
-      const response = await client.sdk.updateGameProfile({
-        state: buildCodeplantProfileState(state),
-        metadata: {
-          lastLevel: state?.level,
-          lastSeed: state?.seed,
-          lastRobotId: state?.robot.id,
-          historicalRecordsUnlocked: unlockedHistoricalFactIds.length
-        },
-        achievements: buildCodeplantAchievements({
-          trainingComplete,
-          finalBossComplete,
-          unlockedHistoricalFactIds
-        }),
-        highScore
-      });
-
-      if (response.game?.highScore !== undefined) {
-        codeplantHighScoreRef.current = response.game.highScore;
-      }
-      updateCodeplantCredits(response.aiCredits);
-    },
-    [
-      buildCodeplantProfileState,
-      finalBossComplete,
-      game,
-      getCodeplant,
-      trainingComplete,
-      unlockedHistoricalFactIds,
-      updateCodeplantCredits
-    ]
-  );
-
-  const startCodeplantRound = useCallback(
-    (state: GameState, trigger: string): Promise<string | undefined> => {
-      const gameKey = getCodeplantRoundGameKey(state);
-      const activeRound = codeplantRoundRef.current;
-      if (
-        activeRound &&
-        activeRound.gameKey === gameKey &&
-        activeRound.status !== "ended"
-      ) {
-        return activeRound.promise ?? Promise.resolve(activeRound.roundId);
-      }
-
-      const promise = (async () => {
-        try {
-          const client = await getCodeplant();
-          if (!client.getAuthToken()) {
-            codeplantRoundRef.current = {
-              gameKey,
-              status: "started",
-              promise: Promise.resolve(undefined)
-            };
-            return undefined;
-          }
-
-          const response = await client.sdk.startRound({
-            metadata: {
-              level: state.level,
-              seed: state.seed,
-              robotId: state.robot.id,
-              trigger
-            },
-            state: getCodeplantRoundState(state)
-          });
-          const current = codeplantRoundRef.current;
-          if (current?.gameKey === gameKey) {
-            current.roundId = response.round.id;
-            current.status = "started";
-          }
-          updateCodeplantCredits(response.aiCredits);
-          return response.round.id;
-        } catch (error) {
-          console.warn("Codeplant startRound failed", error);
-          const current = codeplantRoundRef.current;
-          if (current?.gameKey === gameKey) {
-            current.status = "started";
-          }
-          return undefined;
-        }
-      })();
-
-      codeplantRoundRef.current = {
-        gameKey,
-        status: "starting",
-        promise
-      };
-      return promise;
-    },
-    [getCodeplant, updateCodeplantCredits]
-  );
-
-  const checkpointCodeplantRound = useCallback(
-    (state: GameState) => {
-      const gameKey = getCodeplantRoundGameKey(state);
-      const activeRound = codeplantRoundRef.current;
-      if (
-        !activeRound ||
-        activeRound.gameKey !== gameKey ||
-        activeRound.status === "ending" ||
-        activeRound.status === "ended"
-      ) {
-        return;
-      }
-
-      void (async () => {
-        try {
-          const roundId = activeRound.roundId ?? (await activeRound.promise);
-          if (!roundId) return;
-
-          const client = await getCodeplant();
-          if (!client.getAuthToken()) return;
-
-          const response = await client.sdk.updateRound(roundId, {
-            state: getCodeplantRoundState(state)
-          });
-          updateCodeplantCredits(response.aiCredits);
-        } catch (error) {
-          console.warn("Codeplant updateRound checkpoint failed", error);
-        }
-      })();
-    },
-    [getCodeplant, updateCodeplantCredits]
-  );
-
-  const finishCodeplantRound = useCallback(
-    (state: GameState) => {
-      const gameKey = getCodeplantRoundGameKey(state);
-      const activeRound = codeplantRoundRef.current;
-      if (
-        !activeRound ||
-        activeRound.gameKey !== gameKey ||
-        activeRound.status === "ending" ||
-        activeRound.status === "ended"
-      ) {
-        return;
-      }
-
-      activeRound.status = "ending";
-      void (async () => {
-        try {
-          const roundId = activeRound.roundId ?? (await activeRound.promise);
-          if (!roundId) {
-            activeRound.status = "ended";
-            return;
-          }
-
-          const client = await getCodeplant();
-          if (!client.getAuthToken()) {
-            activeRound.status = "ended";
-            return;
-          }
-
-          const score = state.score ?? calculateScore(state);
-          const input = {
-            score: score.totalScore,
-            result:
-              state.executionStatus === "success"
-                ? "success"
-                : state.failureReason ?? "failed",
-            metadata: {
-              level: state.level,
-              seed: state.seed,
-              robotId: state.robot.id,
-              stars: score.stars
-            },
-            state: getCodeplantRoundState(state)
-          };
-          const response =
-            state.executionStatus === "success"
-              ? await client.sdk.finishRound(roundId, input)
-              : await client.sdk.failRound(roundId, input);
-          updateCodeplantCredits(response.aiCredits);
-          activeRound.status = "ended";
-          await syncCodeplantGameProfile(state);
-        } catch (error) {
-          activeRound.status = "ended";
-          console.warn("Codeplant finishRound failed", error);
-        }
-      })();
-    },
-    [getCodeplant, syncCodeplantGameProfile, updateCodeplantCredits]
-  );
-
-  const abandonCodeplantRound = useCallback(
-    (state: GameState | null, reason: string) => {
-      if (!state) return;
-
-      const gameKey = getCodeplantRoundGameKey(state);
-      const activeRound = codeplantRoundRef.current;
-      if (
-        !activeRound ||
-        activeRound.gameKey !== gameKey ||
-        activeRound.status === "ending" ||
-        activeRound.status === "ended"
-      ) {
-        return;
-      }
-
-      activeRound.status = "ending";
-      void (async () => {
-        try {
-          const roundId = activeRound.roundId ?? (await activeRound.promise);
-          if (!roundId) {
-            activeRound.status = "ended";
-            return;
-          }
-
-          const client = await getCodeplant();
-          if (!client.getAuthToken()) {
-            activeRound.status = "ended";
-            return;
-          }
-
-          const response = await client.sdk.abandonRound(roundId, {
-            result: reason,
-            metadata: {
-              level: state.level,
-              seed: state.seed,
-              robotId: state.robot.id
-            },
-            state: getCodeplantRoundState(state)
-          });
-          updateCodeplantCredits(response.aiCredits);
-        } catch (error) {
-          console.warn("Codeplant abandonRound failed", error);
-        } finally {
-          activeRound.status = "ended";
-        }
-      })();
-    },
-    [getCodeplant, updateCodeplantCredits]
-  );
-
-  const resetRuntime = () => {
-    runtimeRef.current = null;
-    cliQueueRef.current = [];
-    executionModeRef.current = null;
-  };
+  const resetRuntime = () => { execution.current = emptyExecution(); };
 
   const clearLevelTransitionTimer = () => {
     if (levelTransitionTimerRef.current !== null) {
@@ -1658,174 +752,30 @@ export default function App() {
   };
 
   const clearHistoricalRecordOverlay = () => {
-    historicalPauseRef.current = null;
+    resumeAfterRecord.current = false;
     setActiveHistoricalFact(null);
   };
-
-  useEffect(() => {
-    let active = true;
-    let unsubscribe: (() => void) | undefined;
-
-    void getCodeplant()
-      .then(async (client) => {
-        if (!active) return;
-
-        unsubscribe = client.sdk.onProfileChange((event) => {
-          if (!active) return;
-          updateCodeplantCredits(event.aiCredits);
-          if ("game" in event && event.game?.highScore !== undefined) {
-            codeplantHighScoreRef.current = event.game.highScore;
-          }
-        });
-
-        if (!client.getAuthToken()) {
-          return;
-        }
-
-        const response = await client.sdk.getGameProfile();
-        if (!active) return;
-
-        updateCodeplantCredits(response.aiCredits);
-        if (response.game?.highScore !== undefined) {
-          codeplantHighScoreRef.current = response.game.highScore;
-        }
-
-        const profileState = response.game?.state;
-        if (!isRecord(profileState)) {
-          return;
-        }
-
-        if (profileState.trainingComplete === true) {
-          writeTrainingComplete();
-          setTrainingComplete(true);
-        }
-
-        if (typeof profileState.trainingDisabled === "boolean") {
-          writeTrainingDisabled(profileState.trainingDisabled);
-          setTrainingDisabled(profileState.trainingDisabled);
-        }
-
-        if (profileState.finalBossComplete === true) {
-          writeFinalBossComplete();
-          setFinalBossComplete(true);
-        }
-
-        if (Array.isArray(profileState.unlockedHistoricalFactIds)) {
-          const profileFactIds = profileState.unlockedHistoricalFactIds.filter(
-            (factId): factId is number =>
-              typeof factId === "number" && Number.isInteger(factId)
-          );
-          if (profileFactIds.length > 0) {
-            setUnlockedHistoricalFactIds((previous) => {
-              const merged = sortFactIdsByUnlockOrder([
-                ...new Set([...previous, ...profileFactIds])
-              ]);
-              writeUnlockedHistoricalFactIds(merged);
-              return merged;
-            });
-          }
-        }
-      })
-      .catch((error) => {
-        console.warn("Codeplant profile hydration failed", error);
-      });
-
-    return () => {
-      active = false;
-      unsubscribe?.();
-    };
-  }, [getCodeplant, updateCodeplantCredits]);
 
   const skipTrainingLevels = trainingComplete || trainingDisabled;
 
-  const updateTrainingDisabled = (disabled: boolean) => {
-    writeTrainingDisabled(disabled);
-    setTrainingDisabled(disabled);
+  const dismissHistoricalFact = () => {
+    const resume = resumeAfterRecord.current;
+    clearHistoricalRecordOverlay();
+    if (resume && game?.executionStatus === "paused") setGame({ ...game, executionStatus: "running" });
   };
 
-  const dismissHistoricalFact = useCallback(() => {
-    setActiveHistoricalFact(null);
-
-    const pauseState = historicalPauseRef.current;
-    historicalPauseRef.current = null;
-
-    if (!pauseState?.resumeAfterDismiss) {
-      return;
-    }
-
-    setGame((previous) =>
-      previous &&
-      getHistoricalGameKey(previous) === pauseState.gameKey &&
-      previous.executionStatus === "paused"
-        ? { ...previous, executionStatus: "running" }
-        : previous
-    );
-  }, []);
-
-  const showHistoricalFact = useCallback(
-    (
-      fact: HistoricalFact,
-      resumeAfterDismiss: boolean,
-      gameKey: string
-    ) => {
-      historicalPauseRef.current = { gameKey, resumeAfterDismiss };
-      setActiveHistoricalFact(fact);
-    },
-    []
-  );
-
   const completeFinalBoss = useCallback(() => {
-    setShowMissionSummary(false);
-    if (finalBossMode === "playtest") {
-      setGame((previous) =>
-        previous
-          ? {
-              ...previous,
-              executionStatus: "paused",
-              missionLog: [
-                "Final boss playtest cleared.",
-                ...previous.missionLog
-              ].slice(0, 12)
-            }
-          : previous
-      );
-      return;
-    }
-
-    writeFinalBossComplete();
-    setFinalBossComplete(true);
-    setGame((previous) =>
-      previous
-        ? {
-            ...previous,
-            executionStatus: "paused",
-            missionLog: [
-              "Radioactive Godzilla contained. Reactor Logic cleared.",
-              ...previous.missionLog
-            ].slice(0, 12)
-          }
-        : previous
-    );
+    if (finalBossMode === "campaign") setFinalBossComplete(true);
   }, [finalBossMode]);
 
-  const closeFinalBoss = useCallback(() => {
-    setFinalBossMode(null);
-  }, []);
-
-  const openFinalBossPlaytest = useCallback(() => {
-    if (!teacherMode) return;
-
-    setFinalBossMode("playtest");
+  const openFinalBoss = useCallback((mode: FinalBossMode) => {
     setShowMissionSummary(false);
-    setCameraViewMode("overhead");
+    setFinalBossMode(mode);
     setTrayOpen(false);
     setCopilotOpen(false);
-    setGame((previous) =>
-      previous && previous.executionStatus === "running"
-        ? { ...previous, executionStatus: "paused" }
-        : previous
-    );
-  }, [teacherMode]);
+    setGame(previous => previous?.executionStatus === "running"
+      ? { ...previous, executionStatus: "paused" } : previous);
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -1853,120 +803,52 @@ export default function App() {
     };
   }, []);
 
-  useEffect(
-    () => () => {
-      clearLevelTransitionTimer();
-      if (codeplantProfileSyncTimerRef.current !== null) {
-        window.clearTimeout(codeplantProfileSyncTimerRef.current);
-        codeplantProfileSyncTimerRef.current = null;
-      }
-    },
-    []
-  );
+  const programToSave = savedDraft ?? game?.program;
+  const progress = useMemo(() => ({
+    trainingComplete, trainingDisabled, finalBossComplete, finalBossUnlocked,
+    unlockedHistoricalFactIds, rewardedHotspots,
+    activeMission: game ? missionDraft(game, programToSave) : null,
+    highScore
+  }), [game?.level, game?.robot.id, game?.seed, programToSave, trainingComplete,
+    trainingDisabled, finalBossComplete, finalBossUnlocked, unlockedHistoricalFactIds,
+    rewardedHotspots, highScore]);
+
+  const syncProfile = useCallback(() => {
+    void saves.flush().then(() => setSyncError(false)).catch(() => setSyncError(true));
+  }, [saves]);
 
   useEffect(() => {
-    if (codeplantProfileSyncTimerRef.current !== null) {
-      window.clearTimeout(codeplantProfileSyncTimerRef.current);
-    }
+    if (!saves.save(progress)) return;
+    const timer = window.setTimeout(syncProfile, CODEPLANT_PROFILE_SYNC_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [saves, progress, syncProfile]);
 
-    codeplantProfileSyncTimerRef.current = window.setTimeout(() => {
-      codeplantProfileSyncTimerRef.current = null;
-      void syncCodeplantGameProfile().catch((error) => {
-        console.warn("Codeplant updateGameProfile failed", error);
-      });
-    }, CODEPLANT_PROFILE_SYNC_DELAY_MS);
-
+  useEffect(() => {
+    window.addEventListener("online", syncProfile);
+    window.addEventListener("pagehide", syncProfile);
     return () => {
-      if (codeplantProfileSyncTimerRef.current !== null) {
-        window.clearTimeout(codeplantProfileSyncTimerRef.current);
-        codeplantProfileSyncTimerRef.current = null;
-      }
+      clearLevelTransitionTimer();
+      window.removeEventListener("online", syncProfile);
+      window.removeEventListener("pagehide", syncProfile);
     };
-  }, [
-    finalBossComplete,
-    game?.executionStatus,
-    game?.level,
-    game?.program,
-    game?.robot.id,
-    game?.seed,
-    syncCodeplantGameProfile,
-    trainingComplete,
-    trainingDisabled,
-    unlockedHistoricalFactIds
-  ]);
-
-  useEffect(() => {
-    if (!game) return;
-    writeSavedProgramForState(game);
-  }, [game?.program, game?.robot.id, game?.level, game?.seed]);
-
-  useEffect(() => {
-    if (!game) {
-      codeplantCheckpointRef.current = null;
-      return;
-    }
-
-    if (isTerminalExecutionStatus(game.executionStatus)) {
-      finishCodeplantRound(game);
-      return;
-    }
-
-    if (game.executionStatus === "idle" || game.actionsUsed <= 0) {
-      return;
-    }
-
-    const gameKey = getCodeplantRoundGameKey(game);
-    const sealedCount = getSealedHotspotCount(game);
-    const previousCheckpoint = codeplantCheckpointRef.current;
-    const shouldCheckpoint =
-      !previousCheckpoint ||
-      previousCheckpoint.gameKey !== gameKey ||
-      sealedCount !== previousCheckpoint.sealedCount ||
-      game.actionsUsed - previousCheckpoint.actionsUsed >=
-        CODEPLANT_ROUND_CHECKPOINT_ACTION_INTERVAL;
-
-    if (!shouldCheckpoint) {
-      return;
-    }
-
-    codeplantCheckpointRef.current = {
-      gameKey,
-      actionsUsed: game.actionsUsed,
-      sealedCount
-    };
-    checkpointCodeplantRound(game);
-  }, [
-    checkpointCodeplantRound,
-    finishCodeplantRound,
-    game?.actionsUsed,
-    game?.executionStatus,
-    game?.foamCharges,
-    game?.level,
-    game?.radiationReduced,
-    game?.robot.id,
-    game?.seed,
-    game?.hotspots
-  ]);
+  }, [syncProfile]);
 
   const beginMission = (robot: RobotConfig, nextLevel = level, seed?: string) => {
-    if (game && !isTerminalExecutionStatus(game.executionStatus)) {
-      abandonCodeplantRound(game, "mission-replaced");
-    }
+    void rounds.abandon(game, "mission-replaced");
     clearLevelTransitionTimer();
     clearHistoricalRecordOverlay();
     setLevelTransitionLabel(null);
     setShowMissionSummary(false);
+    setSavedDraft(null);
     resetRuntime();
-    const created = restoreSavedProgram(createGameState(robot, nextLevel, seed));
+    const created = createGameState(robot, nextLevel, seed);
+    created.program = saves.programFor(created);
+    created.blocksUsed = countBlocks(created.program);
     stopIntroMusic();
-    setSelectedRobot(robot);
-    setLevel(created.level);
     setSeedDraft(created.seed);
     setGame(created);
     setBackgroundMusicMuted(musicMuted);
-    if (!musicMuted) {
-      playBackgroundMusic();
-    }
+    if (!musicMuted) playBackgroundMusic();
   };
 
   const enterBriefing = () => {
@@ -1981,7 +863,7 @@ export default function App() {
   };
 
   const toggleMusic = () => {
-    const nextMuted = !musicMuted;
+    const nextMuted = musicUnavailable ? false : !musicMuted;
     setMusicMuted(nextMuted);
     setBackgroundMusicMuted(nextMuted);
     if (!nextMuted && game) {
@@ -1989,538 +871,159 @@ export default function App() {
     }
   };
 
-  const executeStep = useCallback((nextStatus: GameState["executionStatus"]) => {
-    if (game && !isTerminalExecutionStatus(game.executionStatus)) {
-      void startCodeplantRound(
-        game,
-        nextStatus === "running" ? "run-step" : "manual-step"
-      );
-    }
-
-    const queuedCliBlock = cliQueueRef.current[0];
-    const shouldExecuteCli =
-      Boolean(queuedCliBlock) ||
-      (executionModeRef.current === "cli" &&
-        game?.executionStatus === "running");
-
-    if (shouldExecuteCli) {
-      if (!queuedCliBlock) {
-        executionModeRef.current = null;
-        setGame((previous) =>
-          previous && previous.executionStatus === "running"
-            ? { ...previous, executionStatus: "idle", activeBlockId: undefined }
-            : previous
-        );
-        return;
-      }
-
-      setGame((previous) => {
-        if (!previous) return previous;
-        if (previous.executionStatus === "failed" || previous.executionStatus === "success") {
-          cliQueueRef.current = [];
-          executionModeRef.current = null;
-          return previous;
-        }
-
-        const remainingCliBlocks = cliQueueRef.current.slice(1);
-        const result = executeNextInstruction(
-          {
-            ...previous,
-            executionStatus: "running",
-            activeBlockId: undefined
-          },
-          createExecutionRuntime([queuedCliBlock])
-        );
-        let nextState = result.state;
-        cliQueueRef.current =
-          nextState.executionStatus === "failed" ||
-          nextState.executionStatus === "success"
-            ? []
-            : remainingCliBlocks;
-        executionModeRef.current =
-          nextState.executionStatus === "failed" ||
-          nextState.executionStatus === "success"
-            ? null
-            : cliQueueRef.current.length > 0 || nextStatus === "running"
-              ? "cli"
-              : null;
-
-        if (
-          nextState.executionStatus !== "failed" &&
-          nextState.executionStatus !== "success"
-        ) {
-          nextState = {
-            ...nextState,
-            executionStatus:
-              cliQueueRef.current.length > 0 ? nextStatus : "idle",
-            activeBlockId:
-              cliQueueRef.current.length > 0 ? nextState.activeBlockId : undefined
-          };
-        }
-        if (nextState.executionStatus === "success") {
-          nextState = { ...nextState, score: calculateScore(nextState) };
-        }
-        return nextState;
-      });
-      return;
-    }
-
-    setGame((previous) => {
-      if (!previous) return previous;
-      if (previous.executionStatus === "failed" || previous.executionStatus === "success") {
-        return previous;
-      }
-      executionModeRef.current = "program";
-      const runtime =
-        runtimeRef.current ?? createExecutionRuntime(previous.program);
-      const result = executeNextInstruction(
-        {
-          ...previous,
-          executionStatus: previous.executionStatus === "idle" ? "running" : previous.executionStatus
-        },
-        runtime
-      );
-      runtimeRef.current = result.runtime;
-      let nextState = result.state;
-      if (
-        nextState.executionStatus !== "failed" &&
-        nextState.executionStatus !== "success"
-      ) {
-        nextState = { ...nextState, executionStatus: nextStatus };
-      }
-      if (nextState.executionStatus === "success") {
-        nextState = { ...nextState, score: calculateScore(nextState) };
-      }
-      return nextState;
-    });
-  }, [
-    game?.executionStatus,
-    game?.level,
-    game?.robot.id,
-    game?.seed,
-    startCodeplantRound
-  ]);
+  const executeStep = useCallback((singleStep: boolean) => {
+    if (!game || levelTransitionLabel || game.executionStatus === "failed" || game.executionStatus === "success") return;
+    if (singleStep) rounds.start(game, "manual-step");
+    const next = advance(game, execution.current, singleStep);
+    execution.current = next.execution;
+    setGame(next.game);
+    void rounds.observe(next.game);
+  }, [game, rounds, levelTransitionLabel]);
 
   useEffect(() => {
-    if (game?.executionStatus !== "running") {
-      return undefined;
-    }
-
-    const timer = window.setInterval(
-      () => executeStep("running"),
-      RUN_STEP_INTERVAL_MS
-    );
-    return () => window.clearInterval(timer);
-  }, [executeStep, game?.executionStatus]);
-
-  useEffect(() => {
-    if (
-      !game ||
-      game.executionStatus === "failed" ||
-      game.executionStatus === "success"
-    ) {
-      return undefined;
-    }
-
-    const timer = window.setInterval(() => {
-      setGame((previous) => {
-        if (
-          !previous ||
-          previous.executionStatus === "failed" ||
-          previous.executionStatus === "success"
-        ) {
-          return previous;
-        }
-
-        const meltdownTicks = Math.max(0, previous.meltdownTicks - 1);
-        if (meltdownTicks <= 0) {
-          return failFromExplosionTimer(previous);
-        }
-
-        return {
-          ...previous,
-          meltdownTicks
-        };
-      });
-    }, 1000);
-
-    return () => window.clearInterval(timer);
-  }, [game?.executionStatus, game?.level, game?.seed]);
-
-  useEffect(() => {
-    if (!game) {
-      historicalHotspotMonitorRef.current = null;
-      return;
-    }
-
-    const gameKey = getHistoricalGameKey(game);
-    const sealedIds = getSealedHotspotIds(game);
-    const previous = historicalHotspotMonitorRef.current;
-
-    if (
-      !previous ||
-      previous.gameKey !== gameKey ||
-      sealedIds.size < previous.sealedIds.size
-    ) {
-      historicalHotspotMonitorRef.current = { gameKey, sealedIds };
-      return;
-    }
-
-    const hasNewlySealedHotspot = [...sealedIds].some(
-      (hotspotId) => !previous.sealedIds.has(hotspotId)
-    );
-    historicalHotspotMonitorRef.current = { gameKey, sealedIds };
-
-    if (activeHistoricalFact || !hasNewlySealedHotspot) {
-      return;
-    }
-
-    const nextFact = getNextHistoricalFact(unlockedHistoricalFactIds);
-    if (!nextFact) {
-      return;
-    }
-
-    const resumeAfterDismiss = game.executionStatus === "running";
-    const archiveMessage = `Historical record unlocked: ${nextFact.title}.`;
-    const nextUnlockedFactIds = sortFactIdsByUnlockOrder([
-      ...unlockedHistoricalFactIds,
-      nextFact.id
-    ]);
-
-    setUnlockedHistoricalFactIds(nextUnlockedFactIds);
-    writeUnlockedHistoricalFactIds(nextUnlockedFactIds);
-    setGame((previousState) => {
-      if (!previousState || getHistoricalGameKey(previousState) !== gameKey) {
-        return previousState;
-      }
-
-      return {
-        ...previousState,
-        executionStatus:
-          previousState.executionStatus === "running"
-            ? "paused"
-            : previousState.executionStatus,
-        missionLog: [archiveMessage, ...previousState.missionLog].slice(0, 12)
-      };
-    });
-    showHistoricalFact(nextFact, resumeAfterDismiss, gameKey);
-  }, [
-    activeHistoricalFact,
-    game,
-    showHistoricalFact,
-    unlockedHistoricalFactIds
-  ]);
-
-  useEffect(() => {
-    if (
-      !game ||
-      !finalBossUnlocked ||
-      finalBossComplete ||
-      activeHistoricalFact ||
-      finalBossMode
-    ) {
-      return;
-    }
-
-    setFinalBossMode("campaign");
-    setShowMissionSummary(false);
-    setCameraViewMode("overhead");
-    setTrayOpen(false);
-    setCopilotOpen(false);
-    setGame((previous) =>
-      previous && previous.executionStatus === "running"
-        ? { ...previous, executionStatus: "paused" }
-        : previous
-    );
-  }, [
-    activeHistoricalFact,
-    finalBossComplete,
-    finalBossMode,
-    finalBossUnlocked,
-    game?.executionStatus
-  ]);
-
-  useEffect(() => {
-    if (
-      !trainingComplete &&
-      game?.executionStatus === "success" &&
-      game.level === TRAINING_LEVEL_COUNT
-    ) {
-      writeTrainingComplete();
-      setTrainingComplete(true);
-    }
-  }, [game?.executionStatus, game?.level, trainingComplete]);
-
-  useEffect(() => {
-    if (game?.executionStatus !== "success") {
-      setShowMissionSummary(false);
-      return undefined;
-    }
-
-    setShowMissionSummary(false);
-    const timer = window.setTimeout(() => {
-      setShowMissionSummary(true);
-    }, VICTORY_SUMMARY_DELAY_MS);
-
+    if (game?.executionStatus !== "running" || activeHistoricalFact || finalBossMode || levelTransitionLabel) return;
+    const timer = window.setTimeout(() => executeStep(false), RUN_STEP_INTERVAL_MS);
     return () => window.clearTimeout(timer);
-  }, [game?.executionStatus, game?.level, game?.seed]);
+  }, [executeStep, game?.executionStatus, activeHistoricalFact, finalBossMode, levelTransitionLabel]);
+
+  useEffect(() => {
+    if (!game || activeHistoricalFact) return;
+    const key = nextRewardKey(game, rewardedHotspots);
+    const fact = getNextHistoricalFact(unlockedHistoricalFactIds);
+    if (!key || !fact) return;
+    setRewardedHotspots(previous => [...previous, key]);
+    setUnlockedHistoricalFactIds(previous => [...previous, fact.id]);
+    resumeAfterRecord.current = game.executionStatus === "running";
+    setGame({
+      ...game,
+      executionStatus: resumeAfterRecord.current ? "paused" : game.executionStatus,
+      missionLog: ["Historical record unlocked: " + fact.title, ...game.missionLog].slice(0, 12)
+    });
+    setActiveHistoricalFact(fact);
+  }, [game, rewardedHotspots, activeHistoricalFact, unlockedHistoricalFactIds]);
+
+  useEffect(() => {
+    if (game?.executionStatus !== "success" || activeHistoricalFact || finalBossMode || levelTransitionLabel) {
+      setShowMissionSummary(false);
+      return;
+    }
+    if (game.level === TRAINING_LEVEL_COUNT) setTrainingComplete(true);
+    setHighScore(previous => Math.max(previous, game.score?.totalScore ?? 0));
+    if (unlockedHistoricalFactIds.length >= FINAL_BOSS_FACT_TARGET && !finalBossUnlocked && !finalBossComplete) {
+      setFinalBossUnlocked(true);
+      openFinalBoss("campaign");
+      return;
+    }
+    const timer = window.setTimeout(() => setShowMissionSummary(true), VICTORY_SUMMARY_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [game?.executionStatus, game?.level, game?.score, activeHistoricalFact,
+    unlockedHistoricalFactIds.length, finalBossUnlocked, finalBossComplete, finalBossMode,
+    levelTransitionLabel, openFinalBoss]);
 
   const handleProgramChange = (program: ProgramBlock[]) => {
-    resetRuntime();
-    setGame((previous) =>
-      previous
-        ? {
-            ...previous,
-            program,
-            blocksUsed: countBlocks(program),
-            executionStatus:
-              previous.executionStatus === "running" ? "paused" : previous.executionStatus,
-            activeBlockId: undefined
-          }
-        : previous
-    );
+    if (!game || levelTransitionLabel) return;
+    execution.current = { ...execution.current, runtime: undefined, queue: [] };
+    setGame({
+      ...game, program, blocksUsed: countBlocks(program),
+      executionStatus: game.executionStatus === "running" ? "paused" : game.executionStatus,
+      activeBlockId: undefined
+    });
   };
 
   const handleCliCommand = (commands: CliCommand[]): string[] => {
-    if (!game) {
-      return ["No active mission."];
-    }
-
-    if (game.executionStatus === "running") {
-      return ["Pause the running program before using CLI."];
-    }
-
+    if (!game || levelTransitionLabel) return ["No active mission."];
+    if (game.executionStatus === "running") return ["Pause the running program before using CLI."];
     if (game.executionStatus === "failed" || game.executionStatus === "success") {
       return ["Mission ended. Reset robot to continue."];
     }
-
-    if (cliQueueRef.current.length > 0) {
-      return [
-        "CLI batch is paused. Press Run to continue or reset robot before entering more commands."
-      ];
-    }
-
-    resetRuntime();
-    cliQueueRef.current = createCliExecutionBlocks(commands);
-    executionModeRef.current = "cli";
-    void startCodeplantRound(game, "cli");
-    setGame((previous) =>
-      previous
-        ? {
-            ...previous,
-            executionStatus: "running",
-            activeBlockId: undefined
-          }
-        : previous
-    );
-    return [
-      `Queued ${formatCliStepCount(cliQueueRef.current.length)}. Executing one step at a time.`
-    ];
+    if (execution.current.queue.length) return ["CLI batch paused. Press Run to continue or reset robot."];
+    execution.current = queueCli(execution.current, commands);
+    rounds.start(game, "cli");
+    setGame({ ...game, executionStatus: "running", activeBlockId: undefined });
+    const count = execution.current.queue.length;
+    return ["Queued " + count + " CLI step" + (count === 1 ? "" : "s") + "."];
   };
 
   const resetRobot = (programOverride?: ProgramBlock[]) => {
     if (!game) return;
-    if (!isTerminalExecutionStatus(game.executionStatus)) {
-      abandonCodeplantRound(game, "robot-reset");
-    }
+    void rounds.abandon(game, "robot-reset");
     clearLevelTransitionTimer();
     clearHistoricalRecordOverlay();
     setLevelTransitionLabel(null);
     setShowMissionSummary(false);
     resetRuntime();
-    const program = programOverride ?? game.program;
-    const reset = createGameState(game.robot, game.level, game.seed, program);
+    const reset = createGameState(game.robot, game.level, game.seed, programOverride ?? game.program);
     setGame(reset);
     setSeedDraft(reset.seed);
   };
 
   const resetLevel = () => {
-    if (!game) return;
-    if (!isTerminalExecutionStatus(game.executionStatus)) {
-      abandonCodeplantRound(game, "level-reset");
-    }
-    clearLevelTransitionTimer();
-    clearHistoricalRecordOverlay();
-    setLevelTransitionLabel(null);
-    setShowMissionSummary(false);
-    resetRuntime();
-    const reset = createGameState(game.robot, game.level, game.seed, []);
-    setGame(reset);
-    setSeedDraft(reset.seed);
+    setSavedDraft(null);
+    resetRobot(savedDraft ?? []);
   };
 
   const quitMission = () => {
-    if (game && !isTerminalExecutionStatus(game.executionStatus)) {
-      abandonCodeplantRound(game, "mission-quit");
-    }
+    void rounds.abandon(game, "mission-quit");
     clearLevelTransitionTimer();
     clearHistoricalRecordOverlay();
-    clearActiveMissionDescriptor();
     setLevelTransitionLabel(null);
     setShowMissionSummary(false);
-    setSelectedRobot(null);
+    setSavedDraft(null);
     setGame(null);
     setTrayOpen(false);
+    setCopilotOpen(false);
     stopBackgroundMusic();
-    if (!musicMuted) {
-      playIntroMusic();
-    }
+    if (!musicMuted) playIntroMusic();
     resetRuntime();
   };
 
   const newLevel = () => {
-    if (
-      !selectedRobot ||
-      levelTransitionLabel ||
-      levelTransitionTimerRef.current !== null
-    ) {
-      return;
-    }
-    const nextLevel =
-      skipTrainingLevels && level < FIRST_GENERATED_LEVEL
-        ? FIRST_GENERATED_LEVEL
-        : level + 1;
-    if (game && !isTerminalExecutionStatus(game.executionStatus)) {
-      abandonCodeplantRound(game, "new-level");
-    }
+    if (!game || levelTransitionTimerRef.current !== null) return;
+    const nextLevel = skipTrainingLevels && level < FIRST_GENERATED_LEVEL
+      ? FIRST_GENERATED_LEVEL : level + 1;
+    void rounds.abandon(game, "new-level");
+    if (game.executionStatus === "running") setGame({ ...game, executionStatus: "paused" });
     resetRuntime();
     clearHistoricalRecordOverlay();
     setShowMissionSummary(false);
-    setLevelTransitionLabel(`Loading level ${nextLevel}`);
-    clearLevelTransitionTimer();
+    setTrayOpen(false);
+    setCopilotOpen(false);
+    setLevelTransitionLabel("Loading level " + nextLevel);
     levelTransitionTimerRef.current = window.setTimeout(() => {
-      const created = restoreSavedProgram(
-        createGameState(selectedRobot, nextLevel)
-      );
-      resetRuntime();
-      setLevel(created.level);
-      setGame(created);
-      setSeedDraft(created.seed);
-      setLevelTransitionLabel(null);
-      levelTransitionTimerRef.current = null;
+      beginMission(game.robot, nextLevel);
     }, LEVEL_TRANSITION_DELAY_MS);
   };
 
   const loadSeed = () => {
     if (!selectedRobot) return;
-    const targetLevel =
-      skipTrainingLevels && level < FIRST_GENERATED_LEVEL
-        ? FIRST_GENERATED_LEVEL
-        : level;
+    const targetLevel = skipTrainingLevels && level < FIRST_GENERATED_LEVEL ? FIRST_GENERATED_LEVEL : level;
     beginMission(selectedRobot, targetLevel, seedDraft);
+    setTrayOpen(false);
   };
 
   const loadTrainingProgram = () => {
-    if (!game) return;
-    const program = buildTrainingProgram(
-      game.maze,
-      chooseStartFacing(game.maze),
-      game.robot
-    );
-    const guide = game.maze.trainingGuide;
-    const trainingMessage = guide
-      ? `${guide.referenceLabel.replace(/^Load /, "")} loaded into the command list.`
-      : "Generic sweep algorithm loaded into the command list.";
-    resetRuntime();
-    setGame((previous) =>
-      previous
-        ? {
-            ...previous,
-            program,
-            blocksUsed: countBlocks(program),
-            executionStatus:
-              previous.executionStatus === "running" ? "paused" : previous.executionStatus,
-            activeBlockId: undefined,
-            missionLog: [
-              trainingMessage,
-              ...previous.missionLog
-            ].slice(0, 12)
-          }
-        : previous
-    );
+    if (!game || levelTransitionLabel) return;
+    const program = buildTrainingProgram(game.maze, chooseStartFacing(game.maze), game.robot);
+    setSavedDraft(game.program);
+    resetRobot(program);
   };
 
-  const askCopilot = useCallback(
-    async (
-      mode: CopilotMode,
-      question?: string
-    ): Promise<CopilotResponse> => {
-      if (!game) {
-        throw new Error("No active mission.");
-      }
+  const restoreDraft = () => {
+    if (!savedDraft) return;
+    resetRobot(savedDraft);
+    setSavedDraft(null);
+  };
 
-      if (aiCreditSummary && aiCreditSummary.remainingTokens <= 0) {
-        throw new Error("Out of AI credits.");
-      }
-
-      const aiUsageEventKey = createCodeplantIdempotencyKey("copilot");
-      const response = await fetch("/api/copilot", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          mode,
-          question,
-          snapshot: buildCopilotSnapshot(game)
-        })
-      });
-
-      let payload: unknown;
-      try {
-        payload = await response.json();
-      } catch {
-        payload = undefined;
-      }
-
-      if (!response.ok) {
-        throw new Error(
-          readCopilotError(payload) ??
-            `Copilot request failed (${response.status} ${response.statusText}).`
-        );
-      }
-
-      const copilotResponse = payload as CopilotResponse;
-      if (copilotResponse.aiUsage) {
-        try {
-          const client = await getCodeplant();
-          if (client.getAuthToken()) {
-            const activeRound = codeplantRoundRef.current;
-            const roundId =
-              activeRound?.gameKey === getCodeplantRoundGameKey(game)
-                ? activeRound.roundId ?? (await activeRound.promise)
-                : undefined;
-            const usageResponse = await client.sdk.recordAIUsage(
-              {
-                roundId,
-                operation: `copilot:${mode}`,
-                model: copilotResponse.aiUsage.model,
-                usage: copilotResponse.aiUsage,
-                metadata: {
-                  mode,
-                  level: game.level,
-                  seed: game.seed,
-                  robotId: game.robot.id,
-                  questionAsked: Boolean(question?.trim())
-                }
-              },
-              { idempotencyKey: aiUsageEventKey }
-            );
-            updateCodeplantCredits(usageResponse.aiCredits);
-          }
-        } catch (error) {
-          if (
-            error instanceof CodeplantGameSdkApiError &&
-            error.status === 402
-          ) {
-            throw new Error("Out of AI credits.");
-          }
-          console.warn("Codeplant AI usage tracking failed", error);
-        }
-      }
-
-      return copilotResponse;
-    },
-    [aiCreditSummary, game, getCodeplant, updateCodeplantCredits]
-  );
+  const askCopilot = useCallback(async (
+    mode: CopilotMode, question?: string
+  ): Promise<CopilotResponse> => {
+    if (!game) throw new Error("No active mission.");
+    return requestCopilot(game, mode, question, {
+      authToken: connection?.getAuthToken(),
+      remainingTokens: aiCreditSummary?.remainingTokens,
+      onCredits: updateCodeplantCredits
+    });
+  }, [game, connection, aiCreditSummary, updateCodeplantCredits]);
 
   const updateCopilotPinned = useCallback((pinned: boolean) => {
     setCopilotFloat((previous) => {
@@ -2764,34 +1267,15 @@ export default function App() {
     });
   }, [copilotOpen]);
 
-  const hasQueuedCliCommands = cliQueueRef.current.length > 0;
   const canRun = Boolean(
-    game &&
-      (game.program.length > 0 || hasQueuedCliCommands) &&
-      game.executionStatus !== "failed" &&
-      game.executionStatus !== "success"
+    game && !levelTransitionLabel && (game.program.length > 0 || execution.current.queue.length > 0) &&
+    game.executionStatus !== "failed" && game.executionStatus !== "success"
   );
 
   const runProgram = () => {
     if (!game || !canRun || game.executionStatus === "running") return;
-    void startCodeplantRound(
-      game,
-      cliQueueRef.current.length > 0 ? "cli-run" : "program-run"
-    );
-    if (cliQueueRef.current.length > 0) {
-      executionModeRef.current = "cli";
-      setGame((previous) =>
-        previous ? { ...previous, executionStatus: "running" } : previous
-      );
-      return;
-    }
-    executionModeRef.current = "program";
-    if (!runtimeRef.current) {
-      runtimeRef.current = createExecutionRuntime(game.program);
-    }
-    setGame((previous) =>
-      previous ? { ...previous, executionStatus: "running" } : previous
-    );
+    rounds.start(game, execution.current.queue.length ? "cli-run" : "program-run");
+    setGame({ ...game, executionStatus: "running" });
   };
 
   const copilotPanelHeight = Math.round(
@@ -2886,13 +1370,33 @@ export default function App() {
                 New level
               </button>
             </div>
+            {finalBossUnlocked && !finalBossComplete && (
+              <div className="final-boss-playtest-card">
+                <strong>Archive complete</strong>
+                <button type="button" onClick={() => openFinalBoss("campaign")}>Enter finale</button>
+              </div>
+            )}
+            {finalBossComplete && <p>Final containment complete. Campaign cleared.</p>}
+            <div className="tray-actions">
+              <span role="status">
+                {connection ? (syncError ? "Sync unavailable. Draft saved on this device." : "Connected to Codeplant") : "Guest · saved on this device"}
+              </span>
+              {syncError && <button type="button" onClick={syncProfile}>Retry sync</button>}
+              <button type="button" onClick={() => {
+                if (!window.confirm("Clear this player's local drafts and progress on this device? Cloud saves will be kept.")) return;
+                void rounds.abandon(game, "clear-device");
+                saves.clearDevice();
+                clearLaunch();
+                window.location.reload();
+              }}>Clear local saves</button>
+            </div>
             {teacherMode ? (
               <div className="final-boss-playtest-card">
                 <div>
                   <span>Final boss</span>
-                  <strong>Radioactive Godzilla</strong>
+                  <strong>Surge Drone</strong>
                 </div>
-                <button type="button" onClick={openFinalBossPlaytest}>
+                <button type="button" onClick={() => openFinalBoss("playtest")}>
                   <Activity size={15} />
                   Playtest final boss
                 </button>
@@ -2903,7 +1407,7 @@ export default function App() {
                 type="checkbox"
                 checked={trainingDisabled}
                 onChange={(event) =>
-                  updateTrainingDisabled(event.currentTarget.checked)
+                  setTrainingDisabled(event.currentTarget.checked)
                 }
               />
               <span>Disable training levels (1-3)</span>
@@ -2912,6 +1416,7 @@ export default function App() {
               <label>
                 Seed
                 <input
+                  maxLength={128}
                   value={seedDraft}
                   onChange={(event) => setSeedDraft(event.target.value)}
                 />
@@ -2964,7 +1469,7 @@ export default function App() {
             <button
               type="button"
               disabled={!canRun || game.executionStatus === "running"}
-              onClick={() => executeStep("paused")}
+              onClick={() => executeStep(true)}
             >
               <SkipForward size={15} />
               Step
@@ -2995,13 +1500,14 @@ export default function App() {
             </button>
             <button
               type="button"
-              className={`audio-toggle ${!musicMuted ? "active" : ""}`}
-              aria-pressed={!musicMuted}
+              className={`audio-toggle ${!musicUnavailable && !musicMuted ? "active" : ""}`}
+              aria-pressed={!musicUnavailable && !musicMuted}
               onClick={toggleMusic}
             >
-              {musicMuted ? <VolumeX size={15} /> : <Volume2 size={15} />}
-              {musicMuted ? "Muted" : "Music"}
+              {musicMuted || musicUnavailable ? <VolumeX size={15} /> : <Volume2 size={15} />}
+              {musicUnavailable ? "Retry music" : musicMuted ? "Muted" : "Music"}
             </button>
+            {!mapOnly && <>
             <button
               type="button"
               className={`map-pin-toggle ${mapPinned ? "active" : ""}`}
@@ -3022,6 +1528,7 @@ export default function App() {
               <Camera size={15} />
               {cameraViewMode === "robot" ? "Robot cam" : "Overhead"}
             </button>
+            </>}
             <button
               type="button"
               className={`tray-toggle ${trayOpen ? "active" : ""}`}
@@ -3036,8 +1543,8 @@ export default function App() {
         }
       />
       <section className="playfield-zone" ref={playfieldRef}>
-        <GameScene state={game} viewMode={cameraViewMode} />
-        {mapPinned ? (
+        <GameScene state={game} viewMode={cameraViewMode} onMapOnlyChange={setMapOnly} />
+        {!mapOnly && mapPinned ? (
           <div
             ref={pinnedMinimapRef}
             className="pinned-minimap"
@@ -3134,10 +1641,9 @@ export default function App() {
         aria-hidden={!copilotOpen}
       >
         <AiCopilot
-          disabled={
-            game.executionStatus === "running" ||
-            aiCreditSummary?.remainingTokens === 0
-          }
+          key={JSON.stringify([game.level, game.seed, game.robot.id])}
+          open={copilotOpen}
+          disabled={game.executionStatus === "running"}
           pinned={copilotFloat.pinned}
           statusLabel={
             aiCreditSummary
@@ -3167,6 +1673,7 @@ export default function App() {
           onProgramChange={handleProgramChange}
           onCliCommand={handleCliCommand}
           onLoadTrainingProgram={loadTrainingProgram}
+          onRestoreDraft={savedDraft ? restoreDraft : undefined}
           onClearProgram={() => handleProgramChange([])}
         />
       </aside>
@@ -3186,7 +1693,7 @@ export default function App() {
           requiredCount={FINAL_BOSS_FACT_TARGET}
           playtest={finalBossMode === "playtest"}
           onVictory={completeFinalBoss}
-          onClose={closeFinalBoss}
+          onClose={() => setFinalBossMode(null)}
         />
       ) : null}
       <div

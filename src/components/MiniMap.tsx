@@ -1,16 +1,13 @@
 import React from "react";
 import { GripVertical } from "lucide-react";
 import { positionKey, samePosition } from "../game/mazeGenerator";
-import { GameState, Position } from "../game/types";
+import { GameState } from "../game/types";
 
 interface MiniMapProps {
   state: GameState;
   compact?: boolean;
   dragHandleProps?: React.HTMLAttributes<HTMLDivElement>;
 }
-
-const hasPosition = (items: Position[], position: Position): boolean =>
-  items.some((item) => samePosition(item, position));
 
 export default function MiniMap({
   state,
@@ -104,7 +101,7 @@ export default function MiniMap({
         <span className="legend hotspot-dot">
           <span className="legend-marker" />
           <span className="legend-copy">
-            <strong>Radiation</strong>
+            <strong>Hotspot</strong>
             <small>seal</small>
           </span>
         </span>
